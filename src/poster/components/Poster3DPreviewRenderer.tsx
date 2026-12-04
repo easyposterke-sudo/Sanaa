@@ -89,13 +89,13 @@ export function Poster3DPreviewRenderer({
         const previousIntrinsic = existing.previewWidth && existing.previewHeight
           ? { width: existing.previewWidth, height: existing.previewHeight }
           : await readRasterDimensions(existing.image);
-        const geometry = computeUniform3DTextReplacement(existing, exported, previousIntrinsic);
-        finalizeAutomatic3DRender(currentId, existing.image, {
+        const config = serializeEditorState();
+        finalizeAutomatic3DRender(currentId, existing.image, (element) => ({
           image: exported.dataUrl,
-          config: serializeEditorState(),
-          ...geometry,
+          config,
+          ...computeUniform3DTextReplacement(element, exported, previousIntrinsic),
           userPosterImageId: undefined,
-        });
+        }));
       } catch (error) {
         console.warn('Automatic 3D poster preview could not be rendered.', error);
       } finally {

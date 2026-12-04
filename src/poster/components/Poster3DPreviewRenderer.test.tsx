@@ -53,11 +53,11 @@ function reconstructed3DTitle(): Poster3DTextElement {
 
 describe('Poster3DPreviewRenderer', () => {
   afterEach(() => {
-    usePosterStore.setState({ elements: [], history: [[]], historyIndex: 0 });
+    usePosterStore.getState().loadProject({ elements: [], canvasWidth: 800, canvasHeight: 600 });
     useEditorStore.getState().setWebGLExportAPI(null);
   });
 
-  it('automatically replaces an AI SVG placeholder with the real WebGL export', async () => {
+  it('replaces an AI SVG placeholder with the WebGL export at each historical canvas size', async () => {
     const preview = reconstructed3DTitle();
     const original: PosterTextElement = {
       id: preview.id,
@@ -74,16 +74,16 @@ describe('Poster3DPreviewRenderer', () => {
       opacity: 1,
       zIndex: preview.zIndex,
     };
-    usePosterStore.setState({
-      elements: [preview],
-      history: [[original], [preview]],
-      historyIndex: 1,
-    });
+    const store = usePosterStore.getState();
+    store.loadProject({ elements: [original], canvasWidth: 800, canvasHeight: 600 });
+    store.setElements([{ ...preview, sourceText: original }]);
+    store.pushHistory();
     const onRendered = vi.fn();
     render(<Poster3DPreviewRenderer elementIds={['ai-3d-title']} onRendered={onRendered} />);
 
     await screen.findByTestId('automatic-webgl-canvas');
     await act(async () => {
+      store.setCanvasSize(400, 300);
       useEditorStore.getState().setWebGLExportAPI({
         toDataURL: () => 'data:image/webp;base64,raw-webgl',
         getCameraPose: () => ({
@@ -115,16 +115,18 @@ describe('Poster3DPreviewRenderer', () => {
       expect(title.scaleX).toBe(title.scaleY);
       expect(title.previewWidth).toBe(1000);
       expect(title.previewHeight).toBe(250);
+      expect(title).toMatchObject({ left: 20, top: 21.25, scaleX: 0.15, sourceText: { left: 20, scaleX: 0.5 } });
     });
     expect(onRendered).toHaveBeenCalledWith('ai-3d-title');
-    const history = usePosterStore.getState().history;
-    expect(history).toHaveLength(2);
-    expect(history[0]?.[0]?.type).toBe('text');
-    expect((history[1]?.[0] as Poster3DTextElement).image).toBe('data:image/webp;base64,shiny');
-    act(() => usePosterStore.getState().undo());
-    expect(usePosterStore.getState().elements[0]).toEqual(original);
-    act(() => usePosterStore.getState().redo());
-    expect((usePosterStore.getState().elements[0] as Poster3DTextElement).image)
-      .toBe('data:image/webp;base64,shiny');
+    act(() => store.undo());
+    expect(store.getProject()).toMatchObject({ canvasWidth: 800, canvasHeight: 600, elements: [{
+      left: 40, top: 42.5, scaleX: 0.3, image: 'data:image/webp;base64,shiny', sourceText: original,
+    }] });
+    act(() => store.undo());
+    expect(store.getProject().elements[0]).toEqual(original);
+    act(() => { store.redo(); store.redo(); });
+    expect(store.getProject()).toMatchObject({ canvasWidth: 400, canvasHeight: 300, elements: [{
+      left: 20, scaleX: 0.15, image: 'data:image/webp;base64,shiny',
+    }] });
   });
 });

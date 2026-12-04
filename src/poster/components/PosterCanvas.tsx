@@ -708,6 +708,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
    */
   const syncingSelectionFromStoreRef = useRef(false);
   const lastSyncedElementsRef = useRef<Map<string, PosterElement>>(new Map());
+  const lastSyncedCanvasSizeRef = useRef({ canvasWidth, canvasHeight });
   const lastSyncedReadOnlyRef = useRef(readOnly);
   const lastSyncedFontSigRef = useRef('');
   const lastSyncedFontGateRef = useRef(-1);
@@ -799,8 +800,14 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
       // Collect IDs of objects currently inside an ActiveSelection so we skip
       // overwriting their group-relative coords with the (now-absolute) store values.
       const activeObj = canvas.getActiveObject();
+      const previousSize = lastSyncedCanvasSizeRef.current;
+      const resizeSelection = activeObj instanceof ActiveSelection &&
+        (previousSize.canvasWidth !== canvasWidth || previousSize.canvasHeight !== canvasHeight);
       const inActiveSelectionIds = new Set<string>();
-      if (activeObj instanceof ActiveSelection) {
+      if (resizeSelection) {
+        // Ungroup while applying the new absolute coordinates, then restore selection.
+        canvas.discardActiveObject();
+      } else if (activeObj instanceof ActiveSelection) {
         for (const o of activeObj.getObjects()) {
           const oid = (o as { data?: { posterId?: string } }).data?.posterId;
           if (oid) inActiveSelectionIds.add(oid);
@@ -1540,15 +1547,19 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
       }
 
       syncFabricStackOrder(canvas, elements);
+      if (resizeSelection) {
+        syncFabricSelectionFromStore(canvas, usePosterStore.getState().selectedIds, syncingSelectionFromStoreRef);
+      }
       canvas.requestRenderAll();
       lastSyncedElementsRef.current = new Map(elements.map((element) => [element.id, element]));
+      lastSyncedCanvasSizeRef.current = { canvasWidth, canvasHeight };
       lastSyncedReadOnlyRef.current = readOnly;
       lastSyncedFontSigRef.current = fontSig;
       lastSyncedFontGateRef.current = posterFontsGateNonce;
     } finally {
       syncingSelectionFromStoreRef.current = false;
     }
-  }, [elements, updateElement, readOnly, fontsReady, fontSig, posterFontsGateNonce]);
+  }, [elements, canvasWidth, canvasHeight, updateElement, readOnly, fontsReady, fontSig, posterFontsGateNonce]);
 
   // Update selection in Fabric (skip if Fabric already matches store to avoid discard→cleared→loop)
   useEffect(() => {

@@ -16,6 +16,8 @@ const DEFAULT_WIDTH = 800;
 const DEFAULT_HEIGHT = 600;
 const MAX_HISTORY_ENTRIES = 30;
 
+type PosterHistorySnapshot = Pick<PosterProject, 'elements' | 'canvasWidth' | 'canvasHeight'>;
+
 let scheduleHistoryPushTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleHistoryPush(push: () => void): void {
   if (scheduleHistoryPushTimer) clearTimeout(scheduleHistoryPushTimer);
@@ -25,12 +27,41 @@ function scheduleHistoryPush(push: () => void): void {
   }, 400);
 }
 
-function sameHistorySnapshot(a: PosterElement[] | undefined, b: PosterElement[]): boolean {
-  return Boolean(
-    a &&
-      a.length === b.length &&
-      a.every((element, index) => element === b[index])
-  );
+function appendHistory(history: PosterHistorySnapshot[], snapshot: PosterHistorySnapshot): PosterHistorySnapshot[] {
+  const previous = history.at(-1);
+  if (
+    previous?.canvasWidth === snapshot.canvasWidth &&
+    previous.canvasHeight === snapshot.canvasHeight &&
+    previous.elements.length === snapshot.elements.length &&
+    previous.elements.every((element, index) => element === snapshot.elements[index])
+  ) return history;
+
+  return [...history, snapshot].slice(-MAX_HISTORY_ENTRIES);
+}
+
+function restoreHistory(state: PosterStore, historyIndex: number): Partial<PosterStore> | PosterStore {
+  const snapshot = state.history[historyIndex];
+  if (!snapshot) return state;
+  const resized = snapshot.canvasWidth !== state.canvasWidth || snapshot.canvasHeight !== state.canvasHeight;
+  return {
+    ...snapshot,
+    elements: snapshot.elements.slice(),
+    historyIndex,
+    fitCenterNonce: state.fitCenterNonce + Number(resized),
+  };
+}
+
+function scaleLayer<T extends PosterElement>(element: T, scale: number, offsetX: number, offsetY: number): T {
+  return {
+    ...element,
+    left: element.left * scale + offsetX,
+    top: element.top * scale + offsetY,
+    scaleX: (element.scaleX ?? 1) * scale,
+    scaleY: (element.scaleY ?? 1) * scale,
+    ...(element.type === '3d-text' && element.sourceText
+      ? { sourceText: scaleLayer(element.sourceText, scale, offsetX, offsetY) }
+      : {}),
+  };
 }
 
 async function mapWithConcurrency<T, R>(
@@ -134,10 +165,10 @@ interface PosterStore {
   pathPointSize: number;
   setPathPointSize: (size: number) => void;
   /**
-   * Immutable element-array snapshots. Element objects and large immutable strings
+   * Immutable canvas and element snapshots. Element objects and large immutable strings
    * are structurally shared so history does not duplicate embedded media.
    */
-  history: PosterElement[][];
+  history: PosterHistorySnapshot[];
   historyIndex: number;
   /** Field bindings from template (key/label/sourceElementId). Null when loading from file or no template. */
   fieldBindings: PosterTemplateFieldBinding[] | null;
@@ -152,7 +183,11 @@ interface PosterStore {
     texts: PosterElementInput[];
   }) => void;
   updateElement: (id: string, updates: Partial<PosterElement>) => void;
-  finalizeAutomatic3DRender: (id: string, previewImage: string, updates: Partial<Poster3DTextElement>) => void;
+  finalizeAutomatic3DRender: (
+    id: string,
+    previewImage: string,
+    getUpdates: (element: Poster3DTextElement) => Partial<Poster3DTextElement>,
+  ) => void;
   removeElements: (ids: string[]) => void;
   duplicateElements: (ids: string[]) => void;
   setSelected: (ids: string[]) => void;
@@ -346,7 +381,7 @@ export const usePosterStore = create<PosterStore>((set, get) => ({
   setSelectedPathHandle: (sel) => set({ selectedPathHandle: sel }),
   pathPointSize: 12,
   setPathPointSize: (size) => set({ pathPointSize: size }),
-  history: [[]],
+  history: [{ elements: [], canvasWidth: DEFAULT_WIDTH, canvasHeight: DEFAULT_HEIGHT }],
   historyIndex: 0,
   fieldBindings: null,
   aiReference: null,
@@ -430,15 +465,19 @@ export const usePosterStore = create<PosterStore>((set, get) => ({
     scheduleHistoryPush(() => get().pushHistory());
   },
 
-  finalizeAutomatic3DRender: (id, previewImage, updates) => {
-    const replacePreview = (elements: PosterElement[]) => elements.map((element) =>
-      element.id === id && element.type === '3d-text' && element.image === previewImage
-        ? { ...element, ...updates } as Poster3DTextElement
-        : element,
-    );
+  finalizeAutomatic3DRender: (id, previewImage, getUpdates) => {
+    const replacements = new Map<Poster3DTextElement, Poster3DTextElement>();
+    const replacePreview = (elements: PosterElement[]) => elements.map((element) => {
+      if (element.id !== id || element.type !== '3d-text' || element.image !== previewImage) return element;
+      const existing = replacements.get(element);
+      if (existing) return existing;
+      const replacement = { ...element, ...getUpdates(element) };
+      replacements.set(element, replacement);
+      return replacement;
+    });
     set((state) => ({
       elements: replacePreview(state.elements),
-      history: state.history.map(replacePreview),
+      history: state.history.map((snapshot) => ({ ...snapshot, elements: replacePreview(snapshot.elements) })),
     }));
   },
 
@@ -565,11 +604,27 @@ export const usePosterStore = create<PosterStore>((set, get) => ({
   },
 
   setCanvasSize: (width, height) =>
-    set((s) => ({
-      canvasWidth: width,
-      canvasHeight: height,
-      fitCenterNonce: s.fitCenterNonce + 1,
-    })),
+    set((s) => {
+      const { elements, canvasWidth, canvasHeight } = s;
+      if (width === canvasWidth && height === canvasHeight) return s;
+
+      // Keep the original composition centered, including when the aspect ratio changes.
+      const scale = Math.min(width / canvasWidth, height / canvasHeight);
+      const offsetX = (width - canvasWidth * scale) / 2;
+      const offsetY = (height - canvasHeight * scale) / 2;
+      const resized = {
+        elements: elements.map((element) => scaleLayer(element, scale, offsetX, offsetY)),
+        canvasWidth: width,
+        canvasHeight: height,
+      };
+      const history = elements.length === 0 && s.history.length === 1 && s.history[0].elements.length === 0
+        ? [resized]
+        : appendHistory(
+          appendHistory(s.history.slice(0, s.historyIndex + 1), { elements: elements.slice(), canvasWidth, canvasHeight }),
+          resized,
+        );
+      return { ...resized, history, historyIndex: history.length - 1, fitCenterNonce: s.fitCenterNonce + 1 };
+    }),
 
   setCanvasZoom: (zoom) => set({ canvasZoom: Math.max(0.1, Math.min(5, zoom)) }),
 
@@ -587,29 +642,17 @@ export const usePosterStore = create<PosterStore>((set, get) => ({
   setElements: (elements) => set({ elements }),
 
   pushHistory: () => {
-    const { elements, history, historyIndex } = get();
-    const snapshot = elements.slice();
-    const newHistory = history.slice(0, historyIndex + 1);
-    if (!sameHistorySnapshot(newHistory[newHistory.length - 1], snapshot)) {
-      newHistory.push(snapshot);
-      if (newHistory.length > MAX_HISTORY_ENTRIES) newHistory.shift();
-      set({ history: newHistory, historyIndex: newHistory.length - 1 });
+    const { elements, canvasWidth, canvasHeight, history, historyIndex } = get();
+    const previous = history.slice(0, historyIndex + 1);
+    const next = appendHistory(previous, { elements: elements.slice(), canvasWidth, canvasHeight });
+    if (next !== previous) {
+      set({ history: next, historyIndex: next.length - 1 });
     }
   },
 
-  undo: () => {
-    const { history, historyIndex } = get();
-    if (historyIndex <= 0) return;
-    const newIndex = historyIndex - 1;
-    set({ elements: history[newIndex].slice(), historyIndex: newIndex });
-  },
+  undo: () => set((s) => restoreHistory(s, s.historyIndex - 1)),
 
-  redo: () => {
-    const { history, historyIndex } = get();
-    if (historyIndex >= history.length - 1) return;
-    const newIndex = historyIndex + 1;
-    set({ elements: history[newIndex].slice(), historyIndex: newIndex });
-  },
+  redo: () => set((s) => restoreHistory(s, s.historyIndex + 1)),
 
   loadProject: (project, options) => {
     if (scheduleHistoryPushTimer) {
@@ -626,7 +669,7 @@ export const usePosterStore = create<PosterStore>((set, get) => ({
       canvasBackground: normalizeBackground(
         project.canvasBackground ?? (project.canvasBackgroundColor ? { type: 'solid', color: project.canvasBackgroundColor } : undefined)
       ),
-      history: [elements.slice()],
+      history: [{ elements: elements.slice(), canvasWidth: project.canvasWidth, canvasHeight: project.canvasHeight }],
       historyIndex: 0,
       canvasZoom: 1,
       canvasPan: { x: 0, y: 0 },

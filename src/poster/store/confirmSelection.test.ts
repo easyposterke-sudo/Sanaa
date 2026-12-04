@@ -11,7 +11,7 @@ function resetStore() {
     canvasPan: { x: 0, y: 0 },
     fitCenterNonce: 1,
     selectedIds: [],
-    history: [[]],
+    history: [{ elements: [], canvasWidth: 800, canvasHeight: 600 }],
     historyIndex: 0,
     fieldBindings: null,
     marqueeLocalPath: null,

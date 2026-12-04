@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { usePosterStore } from './posterStore';
-import type { PosterTextElement, PosterElementInput } from '../types';
+import { getPosterExportPlan } from '../utils/exportPoster';
+import type { PosterElement, PosterTextElement, PosterElementInput } from '../types';
 
 function makeTextEl(overrides: Partial<PosterTextElement> = {}): PosterElementInput {
   return {
@@ -29,7 +30,7 @@ function resetStore() {
     canvasPan: { x: 0, y: 0 },
     fitCenterNonce: 1,
     selectedIds: [],
-    history: [[]],
+    history: [{ elements: [], canvasWidth: 800, canvasHeight: 600 }],
     historyIndex: 0,
     fieldBindings: null,
     aiReference: null,
@@ -206,6 +207,72 @@ describe('setCanvasSize', () => {
     const before = usePosterStore.getState().fitCenterNonce;
     usePosterStore.getState().setCanvasSize(1920, 1080);
     expect(usePosterStore.getState().fitCenterNonce).toBe(before + 1);
+  });
+
+  it('fits a print-size AI poster to A4 while keeping its layers editable', () => {
+    const store = usePosterStore.getState();
+    const canvasWidth = 2480;
+    const canvasHeight = 3508;
+    const elements: PosterElement[] = [
+      { id: 'guide', type: 'image', src: 'original.webp', left: 0, top: 0, scaleX: 1, scaleY: 1,
+        angle: 0, opacity: 1, zIndex: 1, locked: true, excludeFromExport: true },
+      { id: 'shape', type: 'path', left: -30, top: 700, scaleX: 1, scaleY: 1, angle: 12, opacity: 1,
+        zIndex: 2, stroke: '#000000', strokeWidth: 10, fill: '#ffffff',
+        pathPoints: [{ x: 0, y: 0, outX: 100, outY: 50 }, { x: 300, y: 120 }] },
+      { id: 'title', type: 'text', text: 'Lumakanda', left: 440, top: 1250, scaleX: 0.8, scaleY: 1,
+        angle: 0, opacity: 1, zIndex: 3, fontSize: 192, width: 1000, fill: '#ffffff', fontFamily: 'Arial',
+        reconstructionKey: 'headline', curve: 30 },
+    ];
+    const aiReference = { dataUrl: 'original.webp', width: canvasWidth, height: canvasHeight };
+    store.loadProject({ elements, canvasWidth, canvasHeight }, { aiReference });
+    store.setSelected(['shape', 'title']);
+
+    store.setCanvasSize(794, 1123);
+
+    const resized = store.getProject();
+    expect(resized).toMatchObject({ canvasWidth: 794, canvasHeight: 1123 });
+    const scale = 1123 / canvasHeight;
+    const offsetX = (794 - canvasWidth * scale) / 2;
+    expect(resized.elements).toEqual(elements.map((element) => ({
+      ...element,
+      left: element.left * scale + offsetX,
+      top: element.top * scale,
+      scaleX: element.scaleX * scale,
+      scaleY: element.scaleY * scale,
+    })));
+    expect(usePosterStore.getState().aiReference).toBe(aiReference);
+    expect(usePosterStore.getState().selectedIds).toEqual(['shape', 'title']);
+    expect(getPosterExportPlan(canvasWidth, canvasHeight, 2).safe).toBe(false);
+    expect(getPosterExportPlan(resized.canvasWidth, resized.canvasHeight, 2)).toMatchObject({
+      safe: true, width: 1588, height: 2246,
+    });
+
+    store.undo();
+    expect(store.getProject()).toMatchObject({ elements, canvasWidth, canvasHeight });
+    store.redo();
+    expect(store.getProject()).toEqual(resized);
+
+    store.updateElement('title', { text: 'Updated title' });
+    vi.advanceTimersByTime(400);
+    expect(store.getProject().elements[2]).toMatchObject({ type: 'text', text: 'Updated title' });
+    store.undo();
+    expect(store.getProject()).toEqual(resized);
+  });
+
+  it('centers the composition for a different aspect ratio and retains the last edit before resizing', () => {
+    const store = usePosterStore.getState();
+    store.addElement(makeTextEl());
+    const [element] = store.getProject().elements;
+    store.updateElement(element.id, { left: 120 });
+
+    store.setCanvasSize(400, 500);
+    expect(store.getProject().elements[0]).toMatchObject({ left: 60, top: 125, scaleX: 0.5, scaleY: 0.5 });
+    store.setCanvasSize(400, 500);
+    vi.advanceTimersByTime(400);
+    store.undo();
+    expect(store.getProject()).toMatchObject({ canvasWidth: 800, canvasHeight: 600, elements: [{ left: 120 }] });
+    store.redo();
+    expect(store.getProject()).toMatchObject({ canvasWidth: 400, canvasHeight: 500, elements: [{ left: 60 }] });
   });
 });
 
