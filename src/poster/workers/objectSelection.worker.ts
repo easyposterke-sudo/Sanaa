@@ -2,8 +2,9 @@ import * as ort from 'onnxruntime-web/wasm';
 import wasmModuleUrl from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import wasmBinaryUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import { fetchWithTimeout } from '../../lib/api';
-import type { ObjectSelectionRequest, ObjectSelectionResponse } from '../services/objectSelection';
+import type { ObjectSelectionAction, ObjectSelectionRequest, ObjectSelectionResponse } from '../services/objectSelection';
 import { boxForSam, projectSamMask, SAM_INPUT_SIZE, samImageTensor, sizeForSam } from './objectSelectionMath';
+import { traceSelectionOutline } from './objectSelectionOutline';
 
 const scope = self as unknown as Worker;
 const MAX_IMAGE_PIXELS = 30_000_000;
@@ -104,11 +105,12 @@ async function selectObject({ source, box }: Extract<ObjectSelectionRequest, { t
       for (const index of candidates) {
         const alpha = projectSamMask(masks.subarray(index * maskArea, (index + 1) * maskArea), maskSize, width, height);
         if (!alpha) continue;
+        const outline = traceSelectionOutline(alpha, width, height);
+        if (!outline.path) continue;
         const { canvas, context } = canvas2D(width, height);
         context.putImageData(new ImageData(alpha, width, height), 0, 0);
-        const preview = await canvas.convertToBlob();
         selection = canvas;
-        return preview;
+        return outline;
       }
       throw new Error('No clear object was found. Draw a box that closely surrounds the object and try again.');
     } finally {
@@ -119,12 +121,12 @@ async function selectObject({ source, box }: Extract<ObjectSelectionRequest, { t
   }
 }
 
-async function applySelection(invert: boolean) {
+async function applySelection(action: ObjectSelectionAction) {
   if (!image || !selection) throw new Error('Draw a box to select an object first.');
   const { bitmap } = image;
   const { canvas, context } = canvas2D(bitmap.width, bitmap.height);
   context.drawImage(bitmap, 0, 0);
-  context.globalCompositeOperation = invert ? 'destination-out' : 'destination-in';
+  context.globalCompositeOperation = action === 'keep-subject' ? 'destination-in' : 'destination-out';
   context.drawImage(selection, 0, 0, bitmap.width, bitmap.height);
   return canvas.convertToBlob({ type: 'image/webp', quality: 0.96 });
 }
@@ -132,8 +134,11 @@ async function applySelection(invert: boolean) {
 scope.addEventListener('message', async (event: MessageEvent<ObjectSelectionRequest>) => {
   try {
     const request = event.data;
-    const result = request.type === 'select' ? await selectObject(request) : await applySelection(request.invert);
-    send({ type: 'result', image: result });
+    if (request.type === 'select') {
+      send({ type: 'outline', outline: await selectObject(request) });
+    } else {
+      send({ type: 'image', image: await applySelection(request.action) });
+    }
   } catch (error) {
     send({ type: 'error', message: error instanceof Error ? error.message : 'Object selection failed.' });
   }

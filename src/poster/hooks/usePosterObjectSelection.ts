@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createObjectSelection } from '../services/objectSelection';
+import { createObjectSelection, type ObjectSelectionAction } from '../services/objectSelection';
 import { usePosterStore } from '../store/posterStore';
 import type { PosterImageElement } from '../types';
 import type { ObjectSelectionBox } from '../workers/objectSelectionMath';
+import type { ObjectSelectionOutline } from '../workers/objectSelectionOutline';
 
 type Target = Pick<PosterImageElement, 'id' | 'src'>;
-type Preview = { target: Target; url: string };
+type Preview = { target: Target; outline: ObjectSelectionOutline };
 
 function isCurrentTarget(target: Target) {
   const store = usePosterStore.getState();
@@ -43,10 +44,6 @@ export function usePosterObjectSelection(active: boolean) {
     return release;
   }, [active, clear, release]);
 
-  useEffect(() => () => {
-    if (preview) URL.revokeObjectURL(preview.url);
-  }, [preview]);
-
   const select = useCallback(async (target: Target, box: ObjectSelectionBox) => {
     if (!activeRef.current || !isCurrentTarget(target) || running.current) return;
     const request = ++revision.current;
@@ -55,7 +52,7 @@ export function usePosterObjectSelection(active: boolean) {
     setBusy(true);
     setStatus('Preparing the image…');
     try {
-      const result = await client.select(target.src, box, (message) => {
+      const outline = await client.select(target.src, box, (message) => {
         if (request === revision.current) setStatus(message);
       });
       if (request !== revision.current) return;
@@ -63,8 +60,8 @@ export function usePosterObjectSelection(active: boolean) {
         setStatus('The image changed. Draw another box to select an object.');
         return;
       }
-      setPreview({ target, url: URL.createObjectURL(result) });
-      setStatus('Redraw the box to refine your selection.');
+      setPreview({ target, outline });
+      setStatus('Subject selected. Keep subject makes the background transparent.');
     } catch (error) {
       if (request === revision.current) setStatus(error instanceof Error ? error.message : 'Object selection failed.');
     } finally {
@@ -75,7 +72,7 @@ export function usePosterObjectSelection(active: boolean) {
     }
   }, []);
 
-  async function apply(invert: boolean) {
+  async function apply(action: ObjectSelectionAction) {
     if (!preview || !worker.current || running.current) return;
     const { target } = preview;
     if (!isCurrentTarget(target)) {
@@ -88,7 +85,7 @@ export function usePosterObjectSelection(active: boolean) {
     setBusy(true);
     setStatus('Applying transparency…');
     try {
-      const source = await worker.current.apply(invert);
+      const source = await worker.current.apply(action);
       if (request !== revision.current) return;
       if (!isCurrentTarget(target)) throw new Error('The image changed. Draw another box to select an object.');
       const store = usePosterStore.getState();

@@ -569,6 +569,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
       const el = id ? elementById.get(id) : null;
       const locked = !!el?.locked;
       const lockAll = locked || readOnly || (id != null && id === pathEditTargetId);
+      const showTransformControls = !isDirect && !isBlurBrush && !imageSelectionActive && !lockAll;
 
       const updates: Record<string, unknown> = {
         selectable: !readOnly && !isHand && !isBlurBrush,
@@ -578,8 +579,8 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
         lockScalingX: lockAll,
         lockScalingY: lockAll,
         lockRotation: lockAll,
-        hasControls: !isDirect && !isBlurBrush && !lockAll,
-        hasBorders: !isDirect && !isBlurBrush && !lockAll,
+        hasControls: showTransformControls,
+        hasBorders: showTransformControls,
       };
       if (obj instanceof Textbox) {
         updates.editable = !readOnly && (activeTool === 'text' || activeTool === 'select');
@@ -587,7 +588,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
       obj.set(updates);
     }
     canvas.requestRenderAll();
-  }, [readOnly, elements, pathEditTargetId, activeTool]);
+  }, [readOnly, elements, pathEditTargetId, activeTool, imageSelectionActive]);
 
   useEffect(() => {
     if (!pathEditTargetId) return;
@@ -1825,10 +1826,15 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
         event.stopPropagation();
         clearImageSelection();
         setMarqueePath(null);
-      } else if ((imageSelection.preview || imageSelection.busy) && ['Delete', 'Backspace'].includes(event.key)) {
+      } else if (imageSelection.preview && event.key === 'Enter' &&
+        !(target instanceof HTMLElement && target.closest('button, a'))) {
         event.preventDefault();
         event.stopPropagation();
-        if (!imageSelection.busy) void imageSelection.apply(true);
+        if (!imageSelection.busy) void imageSelection.apply('keep-subject');
+      } else if ((imageSelection.preview || imageSelection.busy) && ['Delete', 'Backspace'].includes(event.key)) {
+        // Keep the selection pending until an action is chosen.
+        event.preventDefault();
+        event.stopPropagation();
       }
     };
     window.addEventListener('keydown', handleImageSelectionKey, true);
@@ -1872,6 +1878,32 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
         window.addEventListener('pointerup', onPointerUp);
       }}
     >
+      {imageSelectionActive && !showSelectionPopup && (
+        <div className="pointer-events-none sticky left-0 top-2 z-[60] flex h-0 w-full justify-center px-2">
+          <div className="flex h-fit max-w-sm flex-col items-center gap-2 rounded-lg border border-zinc-200 bg-white/95 px-3 py-2 text-xs text-zinc-700 shadow-lg dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200">
+            <span role="status" className="text-center" data-object-selection-status>
+              {imageSelection.status ?? 'Draw a box around an object in an image.'}
+            </span>
+            {imageSelection.status && (
+              <div className="pointer-events-auto flex flex-wrap justify-center gap-2" onPointerDown={(event) => event.stopPropagation()}>
+                {imageSelection.preview && (
+                  <>
+                    <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply('keep-subject')} title="Make pixels outside the outline transparent (Enter)" className="rounded bg-[#1b7340] px-2 py-1.5 font-semibold text-white hover:bg-[#155b33] disabled:opacity-50">
+                      Keep subject
+                    </button>
+                    <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply('delete-subject')} title="Make pixels inside the outline transparent" className="rounded border border-zinc-300 px-2 py-1.5 font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:hover:bg-zinc-800">
+                      Delete subject
+                    </button>
+                  </>
+                )}
+                <button type="button" onClick={clearImageSelection} className="rounded px-2 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       <div
         className="relative"
         style={{
@@ -1907,21 +1939,26 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
             readOnly={readOnly}
           />
           {imageSelection.preview && maskGeometry && (
-            <div
+            <svg
               aria-hidden="true"
-              data-object-selection-mask
-              className="pointer-events-none absolute z-50 bg-[#25bd78]/[0.55]"
+              data-object-selection-outline
+              className="pointer-events-none absolute left-0 top-0 z-50 overflow-hidden"
+              width={maskGeometry.width}
+              height={maskGeometry.height}
               style={{
-                left: 0, top: 0,
-                width: maskGeometry.width, height: maskGeometry.height,
                 transformOrigin: '0 0',
                 transform: `matrix(${maskGeometry.matrix.join(',')}) translate(${maskGeometry.left}px, ${maskGeometry.top}px)`,
-                maskImage: `url(${imageSelection.preview.url})`,
-                maskSize: `${maskGeometry.source.width}px ${maskGeometry.source.height}px`,
-                maskPosition: `${-maskGeometry.cropX}px ${-maskGeometry.cropY}px`,
-                maskRepeat: 'no-repeat',
               }}
-            />
+            >
+              <g
+                fill="none"
+                strokeLinejoin="round"
+                transform={`translate(${-maskGeometry.cropX},${-maskGeometry.cropY}) scale(${maskGeometry.source.width / imageSelection.preview.outline.width},${maskGeometry.source.height / imageSelection.preview.outline.height})`}
+              >
+                <path d={imageSelection.preview.outline.path} stroke="#181818" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+                <path d={imageSelection.preview.outline.path} stroke="white" strokeWidth="1.5" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" className="subject-selection-dashes" />
+              </g>
+            </svg>
           )}
           {marqueePathD && (
             <div className="absolute inset-0 pointer-events-none z-50">
@@ -2071,33 +2108,6 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
               >
                 Cancel
               </button>
-            </div>
-          )}
-          {imageSelectionActive && !showSelectionPopup && (
-            <div
-              className="pointer-events-none absolute bottom-3 left-1/2 z-[60] flex w-max max-w-[min(90vw,25rem)] flex-wrap items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white/95 px-3 py-2 text-xs text-zinc-700 shadow-lg dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200"
-              style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: 'bottom center' }}
-            >
-              <span role="status" className="text-center" data-object-selection-status>
-                {imageSelection.status ?? 'Draw a box around an object in an image.'}
-              </span>
-              {imageSelection.status && (
-                <div className="pointer-events-auto flex flex-wrap justify-center gap-2">
-                  <button type="button" onClick={clearImageSelection} className="rounded px-2 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800">
-                    Cancel
-                  </button>
-                  {imageSelection.preview && (
-                    <>
-                      <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply(true)} className="rounded border border-zinc-300 px-2 py-1.5 font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:hover:bg-zinc-800">
-                        Remove selection
-                      </button>
-                      <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply(false)} className="rounded bg-[#1b7340] px-2 py-1.5 font-semibold text-white hover:bg-[#155b33] disabled:opacity-50">
-                        Keep selection
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
             </div>
           )}
           {pathOverlayEnabled && (

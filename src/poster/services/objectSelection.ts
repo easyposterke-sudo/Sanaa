@@ -1,12 +1,19 @@
 import type { ObjectSelectionBox } from '../workers/objectSelectionMath';
+import type { ObjectSelectionOutline } from '../workers/objectSelectionOutline';
+
+export type ObjectSelectionAction = 'keep-subject' | 'delete-subject';
 
 export type ObjectSelectionRequest =
   | { type: 'select'; source: string; box: ObjectSelectionBox }
-  | { type: 'apply'; invert: boolean };
+  | { type: 'apply'; action: ObjectSelectionAction };
+
+type ObjectSelectionResult =
+  | { type: 'outline'; outline: ObjectSelectionOutline }
+  | { type: 'image'; image: Blob };
 
 export type ObjectSelectionResponse =
+  | ObjectSelectionResult
   | { type: 'progress'; message: string }
-  | { type: 'result'; image: Blob }
   | { type: 'error'; message: string };
 
 /** The selection tool owns one worker for its model sessions and current image embedding. */
@@ -21,7 +28,7 @@ export function createObjectSelection() {
   }
 
   function request(input: ObjectSelectionRequest, onProgress?: (message: string) => void) {
-    return new Promise<Blob>((resolve, reject) => {
+    return new Promise<ObjectSelectionResult>((resolve, reject) => {
       if (stopRequest) {
         reject(new Error('Object selection is already processing this image.'));
         return;
@@ -54,8 +61,8 @@ export function createObjectSelection() {
           return;
         }
         finish();
-        if (response.type === 'result') resolve(response.image);
-        else reject(new Error(response.message));
+        if (response.type === 'error') reject(new Error(response.message));
+        else resolve(response);
       };
       currentWorker.onerror = () => {
         stopWorker(new Error('The object selection engine could not start. Try drawing the box again.'));
@@ -69,15 +76,19 @@ export function createObjectSelection() {
   }
 
   return {
-    select: (source: string, box: ObjectSelectionBox, onProgress: (message: string) => void) =>
-      request({ type: 'select', source, box }, onProgress),
-    apply: async (invert: boolean) => {
-      const image = await request({ type: 'apply', invert });
+    select: async (source: string, box: ObjectSelectionBox, onProgress: (message: string) => void) => {
+      const result = await request({ type: 'select', source, box }, onProgress);
+      if (result.type !== 'outline') throw new Error('The selection outline could not be read.');
+      return result.outline;
+    },
+    apply: async (action: ObjectSelectionAction) => {
+      const result = await request({ type: 'apply', action });
+      if (result.type !== 'image') throw new Error('The edited image could not be read.');
       return new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
         reader.onerror = () => reject(new Error('The cutout could not be read.'));
-        reader.readAsDataURL(image);
+        reader.readAsDataURL(result.image);
       });
     },
     dispose: () => stopWorker(new Error('Object selection was closed.')),
