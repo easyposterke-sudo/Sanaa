@@ -176,6 +176,8 @@ export const PosterToolbar = memo(function PosterToolbar() {
                 <button
                   key={mode}
                   type="button"
+                  aria-pressed={objectSelectionMode === mode}
+                  title={mode === 'ai' ? 'Draw a box around a person or object in an image' : undefined}
                   onClick={(e) => {
                     e.stopPropagation();
                     setObjectSelectionMode(mode);
@@ -186,7 +188,7 @@ export const PosterToolbar = memo(function PosterToolbar() {
                       : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
                   }`}
                 >
-                  {mode}
+                  {mode === 'ai' ? 'AI object' : mode}
                 </button>
               ))}
             </div>

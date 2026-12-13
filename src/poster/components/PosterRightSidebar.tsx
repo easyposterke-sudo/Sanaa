@@ -1126,6 +1126,8 @@ function PosterImageAppearanceControls({
   const replacementInputRef = useRef<HTMLInputElement>(null);
   const imageCropTargetId = usePosterStore((s) => s.imageCropTargetId);
   const setImageCropTargetId = usePosterStore((s) => s.setImageCropTargetId);
+  const setActiveTool = usePosterStore((s) => s.setActiveTool);
+  const setObjectSelectionMode = usePosterStore((s) => s.setObjectSelectionMode);
 
   const mask: PosterImageMask = raster.mask ?? 'none';
   const edge: PosterImageEdge = raster.edge ?? 'none';
@@ -1264,6 +1266,17 @@ function PosterImageAppearanceControls({
 
       {raster.type === 'image' && (
         <div className="flex flex-col gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-600 dark:bg-zinc-800/50">
+          <button
+            type="button"
+            onClick={() => {
+              setObjectSelectionMode('ai');
+              setActiveTool('object-selection');
+            }}
+            disabled={readOnly || !!raster.locked || imageCropTargetId != null || removingBackground || replacingImage}
+            className="rounded-lg border border-sky-600 px-3 py-2 text-sm font-medium text-sky-800 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-sky-300 dark:hover:bg-sky-950/40"
+          >
+            Object selection
+          </button>
           <button
             type="button"
             onClick={async () => {

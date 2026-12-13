@@ -273,8 +273,12 @@ export const usePosterStore = create<PosterStore>((set, get) => ({
 
     set(updates);
   },
-  objectSelectionMode: 'rectangle',
-  setObjectSelectionMode: (mode) => set({ objectSelectionMode: mode }),
+  objectSelectionMode: 'ai',
+  setObjectSelectionMode: (mode) => set((state) => state.objectSelectionMode === mode ? state : ({
+    objectSelectionMode: mode,
+    marqueeLocalPath: null,
+    marqueeTargetId: null,
+  })),
   marqueeLocalPath: null,
   marqueeTargetId: null,
   setMarqueePath: (path, targetId = null) => set({ marqueeLocalPath: path, marqueeTargetId: targetId }),

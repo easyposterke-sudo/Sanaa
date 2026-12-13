@@ -65,7 +65,7 @@ export class DetectionEngine {
   }
 
   /** Finds the layer most covered by the selection, preferring the front layer on ties. */
-  public async detectObject(path: Point[]): Promise<string | null> {
+  public async detectObject(path: Point[], include?: (id: string) => boolean): Promise<string | null> {
     const objects = this.canvas.getObjects();
     const minX = Math.min(...path.map((p) => p.x));
     const maxX = Math.max(...path.map((p) => p.x));
@@ -79,7 +79,7 @@ export class DetectionEngine {
     const samples = 15;
     for (const obj of objects) {
       const posterId = (obj as any).data?.posterId;
-      if (!posterId || obj.visible === false || obj.opacity === 0) continue;
+      if (!posterId || obj.visible === false || obj.opacity === 0 || (include && !include(posterId))) continue;
 
       const bounds = obj.getBoundingRect();
       const objectArea = Math.max(1, bounds.width * bounds.height);

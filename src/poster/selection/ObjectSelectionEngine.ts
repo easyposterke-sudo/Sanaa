@@ -37,13 +37,10 @@ export class ObjectSelectionEngine {
   }
 
   private handleMouseDown = (opt: any) => {
-    const { activeTool, marqueeLocalPath: marqueePath } = (this.canvas as any).posterStore?.getState() || {};
-    if (activeTool !== 'object-selection') return;
+    const { activeTool, isSpacePanning, imageCropTargetId } = (this.canvas as any).posterStore?.getState() || {};
+    if (activeTool !== 'object-selection' || isSpacePanning || imageCropTargetId || opt.e.button > 0) return;
 
     const pointer = this.canvas.getScenePoint(opt.e);
-
-    // If clicking inside existing marquee, maybe move it?
-    // For now, let's just start a new selection.
 
     this.isDragging = true;
     this.startPoint = { x: pointer.x, y: pointer.y };

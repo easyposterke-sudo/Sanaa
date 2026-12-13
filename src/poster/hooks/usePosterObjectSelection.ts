@@ -1,0 +1,111 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createObjectSelection } from '../services/objectSelection';
+import { usePosterStore } from '../store/posterStore';
+import type { PosterImageElement } from '../types';
+import type { ObjectSelectionBox } from '../workers/objectSelectionMath';
+
+type Target = Pick<PosterImageElement, 'id' | 'src'>;
+type Preview = { target: Target; url: string };
+
+function isCurrentTarget(target: Target) {
+  const store = usePosterStore.getState();
+  const image = store.elements.find((element) => element.id === target.id);
+  return store.activeTool === 'object-selection' && store.objectSelectionMode === 'ai' &&
+    !store.imageCropTargetId && image?.type === 'image' && image.src === target.src && !image.locked;
+}
+
+export function usePosterObjectSelection(active: boolean) {
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const worker = useRef<ReturnType<typeof createObjectSelection> | null>(null);
+  const revision = useRef(0);
+  const running = useRef(false);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const release = useCallback(() => {
+    revision.current++;
+    worker.current?.dispose();
+    worker.current = null;
+    running.current = false;
+  }, []);
+
+  const clear = useCallback(() => {
+    if (running.current) release();
+    setBusy(false);
+    setPreview(null);
+    setStatus(null);
+  }, [release]);
+
+  useEffect(() => {
+    if (!active) clear();
+    return release;
+  }, [active, clear, release]);
+
+  useEffect(() => () => {
+    if (preview) URL.revokeObjectURL(preview.url);
+  }, [preview]);
+
+  const select = useCallback(async (target: Target, box: ObjectSelectionBox) => {
+    if (!activeRef.current || !isCurrentTarget(target) || running.current) return;
+    const request = ++revision.current;
+    const client = (worker.current ??= createObjectSelection());
+    running.current = true;
+    setBusy(true);
+    setStatus('Preparing the image…');
+    try {
+      const result = await client.select(target.src, box, (message) => {
+        if (request === revision.current) setStatus(message);
+      });
+      if (request !== revision.current) return;
+      if (!isCurrentTarget(target)) {
+        setStatus('The image changed. Draw another box to select an object.');
+        return;
+      }
+      setPreview({ target, url: URL.createObjectURL(result) });
+      setStatus('Redraw the box to refine your selection.');
+    } catch (error) {
+      if (request === revision.current) setStatus(error instanceof Error ? error.message : 'Object selection failed.');
+    } finally {
+      if (request === revision.current) {
+        running.current = false;
+        setBusy(false);
+      }
+    }
+  }, []);
+
+  async function apply(invert: boolean) {
+    if (!preview || !worker.current || running.current) return;
+    const { target } = preview;
+    if (!isCurrentTarget(target)) {
+      clear();
+      setStatus('The image changed. Draw another box to select an object.');
+      return;
+    }
+    const request = ++revision.current;
+    running.current = true;
+    setBusy(true);
+    setStatus('Applying transparency…');
+    try {
+      const source = await worker.current.apply(invert);
+      if (request !== revision.current) return;
+      if (!isCurrentTarget(target)) throw new Error('The image changed. Draw another box to select an object.');
+      const store = usePosterStore.getState();
+      store.pushHistory();
+      store.updateElement(target.id, { src: source, originalSrc: undefined });
+      store.pushHistory();
+      store.setActiveTool('select');
+      store.setSelected([target.id]);
+    } catch (error) {
+      if (request === revision.current) setStatus(error instanceof Error ? error.message : 'The selection could not be applied.');
+    } finally {
+      if (request === revision.current) {
+        running.current = false;
+        setBusy(false);
+      }
+    }
+  }
+
+  return { preview: active && preview && isCurrentTarget(preview.target) ? preview : null, status: active ? status : null, busy, select, apply, clear };
+}

@@ -20,6 +20,8 @@ import { usePosterStore, type PathNodeSelection } from '../store/posterStore';
 import { setFabricCanvasRef } from '../canvasRef';
 import { ObjectSelectionEngine } from '../selection/ObjectSelectionEngine';
 import { DetectionEngine } from '../selection/DetectionEngine';
+import { getImageSelectionBox, getImageSelectionGeometry } from '../selection/imageSelectionGeometry';
+import { usePosterObjectSelection } from '../hooks/usePosterObjectSelection';
 import type {
   PosterElement,
   PosterTextElement,
@@ -177,6 +179,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
   const setImageCropTargetId = usePosterStore((s) => s.setImageCropTargetId);
   const setSelected = usePosterStore((s) => s.setSelected);
   const activeTool = usePosterStore((s) => s.activeTool);
+  const objectSelectionMode = usePosterStore((s) => s.objectSelectionMode);
   const setActiveTool = usePosterStore((s) => s.setActiveTool);
   const addElement = usePosterStore((s) => s.addElement);
   const updateElement = usePosterStore((s) => s.updateElement);
@@ -199,6 +202,9 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
   const isSpacePanning = usePosterStore((s) => s.isSpacePanning);
   const setCanvasPan = usePosterStore((s) => s.setCanvasPan);
   const pathPointSize = usePosterStore((s) => s.pathPointSize);
+  const imageSelectionActive = activeTool === 'object-selection' && objectSelectionMode === 'ai' && !readOnly && !imageCropTargetId;
+  const imageSelection = usePosterObjectSelection(imageSelectionActive);
+  const { clear: clearImageSelection, select: selectImageObject } = imageSelection;
 
   const initCanvas = useCallback(() => {
     const host = containerRef.current;
@@ -239,9 +245,20 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
     (canvas as any).detectionEngine = detectionEngine;
     setFabricCanvasRef(canvas);
 
+    let marqueeRevision = 0;
+    let preferredImageId: string | undefined;
+    canvas.on('mouse:down:before', () => {
+      const { selectedIds } = store.getState();
+      preferredImageId = selectedIds.length === 1 ? selectedIds[0] : undefined;
+    });
+
     selectionEngineRef.current = new ObjectSelectionEngine(
       canvas,
       (path) => {
+        if (path?.length === 1) {
+          marqueeRevision++;
+          clearImageSelection();
+        }
         // Transform scene marquee drag to target-local space if needed,
         // but for rectangular selection we keep it scene-space until finished.
         if (!path) {
@@ -251,11 +268,31 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
         }
       },
       async (path, mode) => {
+        const revision = marqueeRevision;
+        const isCurrentMarquee = () => revision === marqueeRevision && store.getState().activeTool === 'object-selection' &&
+          store.getState().objectSelectionMode === mode && !store.getState().imageCropTargetId;
+        if (mode === 'ai') {
+          const { elements } = store.getState();
+          const isEditableImage = (id: string) => elements.some((el) => el.id === id && el.type === 'image' && !el.locked);
+          const preferred = preferredImageId && await detectionEngine.detectObject(path, (id) => id === preferredImageId && isEditableImage(id));
+          const imageId = preferred || await detectionEngine.detectObject(path, isEditableImage);
+          if (!isCurrentMarquee()) return;
+          const image = elements.find((el) => el.id === imageId);
+          const fabricImage = canvas.getObjects().find((object) => (object as { data?: { posterId?: string } }).data?.posterId === imageId);
+          if (image?.type === 'image' && fabricImage instanceof FabricImage) {
+            const box = getImageSelectionBox(fabricImage, path);
+            setMarqueePath(null);
+            setSelected([image.id]);
+            if (box) void selectImageObject(image, box);
+            return;
+          }
+        }
         const targetId = await detectionEngine.detectObject(path);
+        if (!isCurrentMarquee()) return;
         if (targetId) {
           setSelected([targetId]);
           const precisePath = await detectionEngine.generatePrecisePathLocal(targetId);
-          setMarqueePath(precisePath, targetId);
+          if (isCurrentMarquee()) setMarqueePath(precisePath, targetId);
         } else {
           setSelected([]);
           setMarqueePath(null);
@@ -429,6 +466,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
     host.addEventListener('touchstart', saveScrollPositions, true);
 
     return () => {
+      marqueeRevision++;
       textareaObserver.disconnect();
       host.removeEventListener('mousedown', saveScrollPositions, true);
       host.removeEventListener('touchstart', saveScrollPositions, true);
@@ -438,7 +476,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
       canvasRef.current = null;
       setFabricCanvasRef(null);
     };
-  }, [setSelected, pushHistory]);
+  }, [setSelected, pushHistory, setMarqueePath, clearImageSelection, selectImageObject]);
 
   useEffect(() => {
     return initCanvas();
@@ -524,6 +562,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
     const isBlurBrush = activeTool === 'blur-brush';
 
     const isHand = activeTool === 'hand' || isSpacePanning;
+    canvas.defaultCursor = isObjSel ? 'crosshair' : 'default';
 
     for (const obj of canvas.getObjects()) {
       const id = (obj as { data?: { posterId?: string } }).data?.posterId;
@@ -606,7 +645,10 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
         }
       }
 
-      if (e.key === 'Enter' && (usePosterStore.getState().activeTool === 'object-selection' || (usePosterStore.getState().activeTool === 'direct' && usePosterStore.getState().marqueeLocalPath))) {
+      const selectionState = usePosterStore.getState();
+      if (e.key === 'Enter' && tag !== 'BUTTON' && selectionState.marqueeLocalPath &&
+          (selectionState.activeTool === 'direct' || (selectionState.activeTool === 'object-selection' &&
+            (selectionState.objectSelectionMode !== 'ai' || selectionState.marqueeTargetId)))) {
         e.preventDefault();
         const { confirmSelectionAsVector } = usePosterStore.getState();
         confirmSelectionAsVector();
@@ -1725,8 +1767,6 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
       (!!pathEditTarget &&
         (pathEditTarget.type === 'polygon' || pathEditTarget.type === 'line' || pathEditTarget.type === 'path')));
 
-  const objectSelectionMode = usePosterStore((s) => s.objectSelectionMode);
-
   const marqueeTargetId = usePosterStore((s) => s.marqueeTargetId);
   const updateMarqueePoint = usePosterStore((s) => s.updateMarqueePoint);
   const confirmSelectionAsVector = usePosterStore((s) => s.confirmSelectionAsVector);
@@ -1767,8 +1807,33 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
     }).join(' ');
   }, [marqueeLocalPath, marqueeTargetId, activeTool, objectSelectionMode, elements]);
 
-  const showSelectionPopup = !!marqueeLocalPath && (activeTool === 'object-selection' || activeTool === 'direct');
+  const showSelectionPopup = !!marqueeLocalPath && (activeTool === 'direct' || (activeTool === 'object-selection' &&
+    (objectSelectionMode !== 'ai' || marqueeTargetId !== null)));
+  const maskObject = imageSelection.preview && canvasRef.current?.getObjects().find((object) =>
+    (object as { data?: { posterId?: string } }).data?.posterId === imageSelection.preview?.target.id);
+  const maskGeometry = maskObject instanceof FabricImage ? getImageSelectionGeometry(maskObject) : null;
   const isPanningActive = activeTool === 'hand' || isSpacePanning;
+
+  useEffect(() => {
+    if (!imageSelectionActive) return;
+    const handleImageSelectionKey = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (event.ctrlKey || event.metaKey || event.altKey ||
+        (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable], dialog, [role="dialog"]'))) return;
+      if (event.key === 'Escape' && (imageSelection.status || usePosterStore.getState().marqueeLocalPath)) {
+        event.preventDefault();
+        event.stopPropagation();
+        clearImageSelection();
+        setMarqueePath(null);
+      } else if ((imageSelection.preview || imageSelection.busy) && ['Delete', 'Backspace'].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!imageSelection.busy) void imageSelection.apply(true);
+      }
+    };
+    window.addEventListener('keydown', handleImageSelectionKey, true);
+    return () => window.removeEventListener('keydown', handleImageSelectionKey, true);
+  }, [imageSelectionActive, imageSelection, clearImageSelection, setMarqueePath]);
 
   return (
     <div
@@ -1841,6 +1906,23 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
             scale={scale}
             readOnly={readOnly}
           />
+          {imageSelection.preview && maskGeometry && (
+            <div
+              aria-hidden="true"
+              data-object-selection-mask
+              className="pointer-events-none absolute z-50 bg-[#25bd78]/[0.55]"
+              style={{
+                left: 0, top: 0,
+                width: maskGeometry.width, height: maskGeometry.height,
+                transformOrigin: '0 0',
+                transform: `matrix(${maskGeometry.matrix.join(',')}) translate(${maskGeometry.left}px, ${maskGeometry.top}px)`,
+                maskImage: `url(${imageSelection.preview.url})`,
+                maskSize: `${maskGeometry.source.width}px ${maskGeometry.source.height}px`,
+                maskPosition: `${-maskGeometry.cropX}px ${-maskGeometry.cropY}px`,
+                maskRepeat: 'no-repeat',
+              }}
+            />
+          )}
           {marqueePathD && (
             <div className="absolute inset-0 pointer-events-none z-50">
               <svg
@@ -1867,7 +1949,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
               </svg>
 
               {/* Marquee anchor points for manual adjustment */}
-              {(activeTool === 'object-selection' || activeTool === 'direct') && marqueeLocalPath && marqueeLocalPath.length > 0 && (
+              {showSelectionPopup && marqueeLocalPath && marqueeLocalPath.length > 0 && (
                 <div className="absolute inset-0 pointer-events-none">
                   {marqueeLocalPath.map((path, pathIdx) => {
                     let transform: (p: {x: number, y: number}) => {x: number, y: number} = p => p;
@@ -1989,6 +2071,33 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
               >
                 Cancel
               </button>
+            </div>
+          )}
+          {imageSelectionActive && !showSelectionPopup && (
+            <div
+              className="pointer-events-none absolute bottom-3 left-1/2 z-[60] flex w-max max-w-[min(90vw,25rem)] flex-wrap items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white/95 px-3 py-2 text-xs text-zinc-700 shadow-lg dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200"
+              style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: 'bottom center' }}
+            >
+              <span role="status" className="text-center" data-object-selection-status>
+                {imageSelection.status ?? 'Draw a box around an object in an image.'}
+              </span>
+              {imageSelection.status && (
+                <div className="pointer-events-auto flex flex-wrap justify-center gap-2">
+                  <button type="button" onClick={clearImageSelection} className="rounded px-2 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                    Cancel
+                  </button>
+                  {imageSelection.preview && (
+                    <>
+                      <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply(true)} className="rounded border border-zinc-300 px-2 py-1.5 font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:hover:bg-zinc-800">
+                        Remove selection
+                      </button>
+                      <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply(false)} className="rounded bg-[#1b7340] px-2 py-1.5 font-semibold text-white hover:bg-[#155b33] disabled:opacity-50">
+                        Keep selection
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {pathOverlayEnabled && (
