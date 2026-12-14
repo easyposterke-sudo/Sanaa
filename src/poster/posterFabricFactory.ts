@@ -304,6 +304,7 @@ export async function createFabricObject(
         const scale = applyImageFlip(baseScale, raster);
         img.set({
           ...common,
+          perPixelTargetFind: el.type === 'image' && !!el.selectOpaquePixels,
           scaleX: scale.scaleX,
           scaleY: scale.scaleY,
         });

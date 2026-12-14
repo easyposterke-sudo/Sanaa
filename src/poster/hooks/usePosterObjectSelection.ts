@@ -64,7 +64,7 @@ export function usePosterObjectSelection(active: boolean) {
         return;
       }
       setPreview({ target, outline, strokes: [] });
-      setStatus('Check the outline. Keep subject removes the background.');
+      setStatus('Separate layers to move the subject independently.');
     } catch (error) {
       if (request === revision.current) setStatus(error instanceof Error ? error.message : 'Object selection failed.');
     } finally {
@@ -85,7 +85,7 @@ export function usePosterObjectSelection(active: boolean) {
       const outline = await worker.current.refine(strokes);
       if (request !== revision.current) return;
       setPreview({ ...preview, outline, strokes });
-      setStatus('Check the outline. Keep subject removes the background.');
+      setStatus('Separate layers to move the subject independently.');
     } catch (error) {
       if (request === revision.current) setStatus(error instanceof Error ? error.message : 'Could not refine the selection.');
     } finally {
@@ -107,17 +107,26 @@ export function usePosterObjectSelection(active: boolean) {
     const request = ++revision.current;
     running.current = true;
     setBusy(true);
-    setStatus('Applying transparency…');
+    setStatus(action === 'separate-fill' || action === 'remove-fill'
+      ? 'Filling the background from nearby details…' : 'Applying selection…');
     try {
-      const source = await worker.current.apply(action);
+      const image = usePosterStore.getState().elements.find(el => el.id === target.id);
+      // Frame-relative effects need the original canvas dimensions on both layers.
+      const trim = image?.type === 'image' && (image.mask ?? 'none') === 'none'
+        && (image.edge ?? 'none') === 'none' && !image.textureOverlay;
+      const result = await worker.current.apply(action, trim);
       if (request !== revision.current) return;
       if (!isCurrentTarget(target)) throw new Error('The image changed. Draw another box to select an object.');
       const store = usePosterStore.getState();
-      store.pushHistory();
-      store.updateElement(target.id, { src: source, originalSrc: undefined });
-      store.pushHistory();
+      if (result.background) {
+        store.separateImage(target.id, result.src, result.background, result.insets);
+      } else {
+        store.pushHistory();
+        store.updateElement(target.id, { src: result.src, originalSrc: undefined, userPosterImageId: undefined });
+        store.pushHistory();
+        store.setSelected([target.id]);
+      }
       store.setActiveTool('select');
-      store.setSelected([target.id]);
     } catch (error) {
       if (request === revision.current) setStatus(error instanceof Error ? error.message : 'The selection could not be applied.');
     } finally {

@@ -206,6 +206,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
   const imageSelectionActive = activeTool === 'object-selection' && objectSelectionMode === 'ai' && !readOnly && !imageCropTargetId;
   const imageSelection = usePosterObjectSelection(imageSelectionActive);
   const [selectionBarBelow, setSelectionBarBelow] = useState(true);
+  const [fillBehindSubject, setFillBehindSubject] = useState(true);
   const { clear: clearImageSelection, select: selectImageObject } = imageSelection;
 
   const initCanvas = useCallback(() => {
@@ -1915,12 +1916,27 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
                   onClick={() => setSelectionBarBelow(value => !value)} title={selectionBarBelow ? 'Move controls to top' : 'Move controls to bottom'}>{selectionBarBelow ? '↑' : '↓'}</button>
               </div>
             )}
+            {imageSelection.preview && (
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 border-t border-zinc-200 pt-1 dark:border-zinc-700" onPointerDown={event => event.stopPropagation()}>
+                <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply(fillBehindSubject ? 'separate-fill' : 'separate')}
+                  className="rounded bg-[#1b7340] px-3 py-1.5 font-semibold text-white hover:bg-[#155b33] disabled:opacity-50">
+                  Separate layers
+                </button>
+                <label className="flex cursor-pointer items-center gap-1.5" title="Estimate the hidden area from nearby pixels. Turn off to leave a transparent hole.">
+                  <input type="checkbox" className="accent-emerald-700" disabled={imageSelection.busy} checked={fillBehindSubject} onChange={event => setFillBehindSubject(event.target.checked)} />
+                  Auto-fill background
+                </label>
+              </div>
+            )}
             {imageSelection.status && (
               <div className="pointer-events-auto flex flex-wrap justify-center gap-2" onPointerDown={(event) => event.stopPropagation()}>
                 {imageSelection.preview && (
                   <>
-                    <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply('keep-subject')} title="Make pixels outside the outline transparent (Enter)" className="rounded bg-[#1b7340] px-2 py-1.5 font-semibold text-white hover:bg-[#155b33] disabled:opacity-50">
+                    <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply('keep-subject')} title="Make pixels outside the outline transparent (Enter)" className="rounded border border-zinc-300 px-2 py-1.5 font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:hover:bg-zinc-800">
                       Keep subject
+                    </button>
+                    <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply('remove-fill')} title="Remove the subject and fill the gap without creating a new layer" className="rounded border border-zinc-300 px-2 py-1.5 font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:hover:bg-zinc-800">
+                      Remove &amp; fill
                     </button>
                     <button type="button" disabled={imageSelection.busy} onClick={() => void imageSelection.apply('delete-subject')} title="Make pixels inside the outline transparent" className="rounded border border-zinc-300 px-2 py-1.5 font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:hover:bg-zinc-800">
                       Delete subject

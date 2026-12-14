@@ -102,6 +102,8 @@ export type PosterImageFadeDirection = 'radial' | 'bottom';
 export interface PosterImageElement extends PosterElementBase, ImageAdjustments {
   type: 'image';
   src: string;
+  /** Let clicks through the transparent parts of a cutout reach the layer beneath. */
+  selectOpaquePixels?: boolean;
   /** Marks an image as a reusable poster background when a template is saved. */
   assetRole?: 'background';
   /** Friendly name used when this image is copied into the background library. */

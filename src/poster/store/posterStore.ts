@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   PosterElement,
   PosterElementInput,
+  PosterImageElement,
   Poster3DTextElement,
   PosterProject,
   CanvasBackground,
@@ -17,6 +18,8 @@ const DEFAULT_HEIGHT = 600;
 const MAX_HISTORY_ENTRIES = 30;
 
 type PosterHistorySnapshot = Pick<PosterProject, 'elements' | 'canvasWidth' | 'canvasHeight'>;
+
+export type SubjectInsets = { left: number; top: number; right: number; bottom: number };
 
 let scheduleHistoryPushTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleHistoryPush(push: () => void): void {
@@ -183,6 +186,7 @@ interface PosterStore {
     texts: PosterElementInput[];
   }) => void;
   updateElement: (id: string, updates: Partial<PosterElement>) => void;
+  separateImage: (id: string, subject: string, background: string, insets?: SubjectInsets) => void;
   finalizeAutomatic3DRender: (
     id: string,
     previewImage: string,
@@ -467,6 +471,34 @@ export const usePosterStore = create<PosterStore>((set, get) => ({
       ),
     }));
     scheduleHistoryPush(() => get().pushHistory());
+  },
+
+  separateImage: (id, subject, background, insets) => {
+    const source = get().elements.find(el => el.id === id);
+    if (source?.type !== 'image' || source.locked) return;
+    const base: PosterImageElement = {
+      ...source, src: background, layerName: 'Background', userPosterImageId: undefined, originalSrc: undefined,
+    };
+    // Fabric positions the rotated, scaled frame by its top-left corner.
+    const dx = insets ? (source.flipHorizontal ? insets.right : insets.left) * Math.abs(source.scaleX) : 0;
+    const dy = insets ? (source.flipVertical ? insets.bottom : insets.top) * Math.abs(source.scaleY) : 0;
+    const radians = source.angle * Math.PI / 180;
+    const cutout: PosterImageElement = {
+      ...base, id: generateId(), src: subject, layerName: 'Subject', selectOpaquePixels: true,
+      assetRole: undefined, backgroundLibraryLabel: undefined, reconstructionKey: undefined, reconstructionGroup: undefined,
+      left: source.left + dx * Math.cos(radians) - dy * Math.sin(radians),
+      top: source.top + dx * Math.sin(radians) + dy * Math.cos(radians),
+      zIndex: source.zIndex + 1,
+    };
+    get().pushHistory();
+    set(state => ({
+      elements: state.elements.flatMap((el): PosterElement[] => {
+        if (el.id === id) return [base, cutout];
+        return [el.zIndex > source.zIndex ? { ...el, zIndex: el.zIndex + 1 } : el];
+      }),
+      selectedIds: [cutout.id],
+    }));
+    get().pushHistory();
   },
 
   finalizeAutomatic3DRender: (id, previewImage, getUpdates) => {

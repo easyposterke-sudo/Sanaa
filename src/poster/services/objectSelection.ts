@@ -1,7 +1,8 @@
 import type { ObjectSelectionBox } from '../workers/objectSelectionMath';
 import type { ObjectSelectionOutline } from '../workers/objectSelectionOutline';
+import type { SubjectInsets } from '../store/posterStore';
 
-export type ObjectSelectionAction = 'keep-subject' | 'delete-subject';
+export type ObjectSelectionAction = 'keep-subject' | 'delete-subject' | 'separate' | 'separate-fill' | 'remove-fill';
 export type SelectionStroke = {
   mode: 'add' | 'subtract';
   size: number;
@@ -11,16 +12,25 @@ export type SelectionStroke = {
 export type ObjectSelectionRequest =
   | { type: 'select'; source: string; box: ObjectSelectionBox }
   | { type: 'refine'; strokes: SelectionStroke[] }
-  | { type: 'apply'; action: ObjectSelectionAction };
+  | { type: 'apply'; action: ObjectSelectionAction; trim: boolean };
 
 type ObjectSelectionResult =
   | { type: 'outline'; outline: ObjectSelectionOutline }
-  | { type: 'image'; image: Blob };
+  | { type: 'image'; image: Blob; background?: Blob; insets?: SubjectInsets };
 
 export type ObjectSelectionResponse =
   | ObjectSelectionResult
   | { type: 'progress'; message: string }
   | { type: 'error'; message: string };
+
+function imageUrl(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('The edited image could not be read.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 /** The selection tool owns one worker for its model sessions and current image embedding. */
 export function createObjectSelection() {
@@ -92,15 +102,12 @@ export function createObjectSelection() {
       if (result.type !== 'outline') throw new Error('The edited outline could not be read.');
       return result.outline;
     },
-    apply: async (action: ObjectSelectionAction) => {
-      const result = await request({ type: 'apply', action });
+    apply: async (action: ObjectSelectionAction, trim: boolean) => {
+      const result = await request({ type: 'apply', action, trim });
       if (result.type !== 'image') throw new Error('The edited image could not be read.');
-      return new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('The cutout could not be read.'));
-        reader.readAsDataURL(result.image);
-      });
+      const src = await imageUrl(result.image);
+      const background = result.background && await imageUrl(result.background);
+      return { src, background, insets: result.insets };
     },
     dispose: () => stopWorker(new Error('Object selection was closed.')),
   };

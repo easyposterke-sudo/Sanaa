@@ -93,6 +93,38 @@ describe('addElementToBack', () => {
   });
 });
 
+describe('separateImage', () => {
+  it('keeps neighboring layers in order, aligns a flipped rotated cutout and undoes the split as one edit', () => {
+    const store = usePosterStore.getState();
+    store.addElement(makeTextEl());
+    store.addElement({
+      type: 'image', src: 'photo', originalSrc: 'unmasked', userPosterImageId: 'library',
+      left: 100, top: 40, scaleX: 2, scaleY: 0.5, angle: 90, opacity: 1,
+      flipHorizontal: true, assetRole: 'background', adjustBrightness: 15,
+    });
+    store.addElement(makeTextEl());
+    const original = usePosterStore.getState().elements;
+    store.separateImage(original[1].id, 'cutout', 'filled', { left: 5, top: 10, right: 20, bottom: 30 });
+    const layers = usePosterStore.getState().elements;
+    expect(layers.map(el => el.zIndex)).toEqual([1, 2, 3, 4]);
+    expect(layers[1]).toMatchObject({ id: original[1].id, layerName: 'Background', src: 'filled', left: 100, top: 40, originalSrc: undefined, userPosterImageId: undefined });
+    expect(layers[2]).toMatchObject({ layerName: 'Subject', src: 'cutout', angle: 90, adjustBrightness: 15, left: 95, top: 80, assetRole: undefined, selectOpaquePixels: true });
+    expect(usePosterStore.getState().selectedIds).toEqual([layers[2].id]);
+    store.undo();
+    expect(usePosterStore.getState().elements).toEqual(original);
+    store.redo();
+    expect(usePosterStore.getState().elements).toEqual(layers);
+  });
+
+  it('does not split a locked image', () => {
+    const store = usePosterStore.getState();
+    store.addElement({ type: 'image', src: 'photo', left: 0, top: 0, scaleX: 1, scaleY: 1, angle: 0, opacity: 1, locked: true });
+    const original = usePosterStore.getState().elements;
+    store.separateImage(original[0].id, 'cutout', 'background');
+    expect(usePosterStore.getState().elements).toBe(original);
+  });
+});
+
 describe('updateElement', () => {
   it('updates properties of an existing element', () => {
     usePosterStore.getState().addElement(makeTextEl());
