@@ -22,6 +22,7 @@ import { ObjectSelectionEngine } from '../selection/ObjectSelectionEngine';
 import { DetectionEngine } from '../selection/DetectionEngine';
 import { getImageSelectionBox, getImageSelectionGeometry } from '../selection/imageSelectionGeometry';
 import { usePosterObjectSelection } from '../hooks/usePosterObjectSelection';
+import { SelectionBrush } from './SelectionBrush';
 import type {
   PosterElement,
   PosterTextElement,
@@ -204,6 +205,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
   const pathPointSize = usePosterStore((s) => s.pathPointSize);
   const imageSelectionActive = activeTool === 'object-selection' && objectSelectionMode === 'ai' && !readOnly && !imageCropTargetId;
   const imageSelection = usePosterObjectSelection(imageSelectionActive);
+  const [selectionBarBelow, setSelectionBarBelow] = useState(true);
   const { clear: clearImageSelection, select: selectImageObject } = imageSelection;
 
   const initCanvas = useCallback(() => {
@@ -1819,6 +1821,14 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
     if (!imageSelectionActive) return;
     const handleImageSelectionKey = (event: KeyboardEvent) => {
       const target = event.target;
+      if (imageSelection.preview && (event.ctrlKey || event.metaKey) && !event.shiftKey &&
+        event.key.toLowerCase() === 'z' && !(target instanceof HTMLElement && target.closest('input:not([type="range"]), textarea, [contenteditable], dialog, [role="dialog"]'))) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (imageSelection.preview.strokes.length) void imageSelection.refine();
+        else if (!imageSelection.busy) clearImageSelection();
+        return;
+      }
       if (event.ctrlKey || event.metaKey || event.altKey ||
         (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable], dialog, [role="dialog"]'))) return;
       if (event.key === 'Escape' && (imageSelection.status || usePosterStore.getState().marqueeLocalPath)) {
@@ -1879,11 +1889,32 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
       }}
     >
       {imageSelectionActive && !showSelectionPopup && (
-        <div className="pointer-events-none sticky left-0 top-2 z-[60] flex h-0 w-full justify-center px-2">
-          <div className="flex h-fit max-w-sm flex-col items-center gap-2 rounded-lg border border-zinc-200 bg-white/95 px-3 py-2 text-xs text-zinc-700 shadow-lg dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200">
+        <div className="pointer-events-none sticky left-0 z-[60] flex h-0 w-full justify-center px-2" style={{ top: selectionBarBelow ? viewportHeight - 24 : 8 }}>
+          <div className={`flex h-fit max-w-full flex-col items-center gap-1 rounded-lg border border-zinc-200 bg-white/95 px-3 py-2 text-xs text-zinc-700 shadow-lg dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200 ${selectionBarBelow ? '-translate-y-full' : ''}`}>
             <span role="status" className="text-center" data-object-selection-status>
               {imageSelection.status ?? 'Draw a box around an object in an image.'}
             </span>
+            {imageSelection.preview && (
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1" onPointerDown={event => event.stopPropagation()}>
+                {(['box', 'add', 'subtract'] as const).map(mode => (
+                  <button key={mode} type="button" disabled={imageSelection.busy} aria-pressed={imageSelection.mode === mode}
+                    className="rounded px-2 py-1.5 font-medium aria-pressed:bg-emerald-100 aria-pressed:text-emerald-900 hover:bg-zinc-100 dark:hover:text-zinc-900"
+                    onClick={() => imageSelection.setMode(mode)}>
+                    {{ box: 'New box', add: '+ Add', subtract: '− Subtract' }[mode]}
+                  </button>
+                ))}
+                {imageSelection.mode !== 'box' && (
+                  <label className="flex items-center gap-1 px-1">
+                    Size
+                    <input type="range" min="2" max="96" className="w-20 accent-emerald-700" value={imageSelection.size} onChange={event => imageSelection.setSize(Number(event.target.value))} />
+                  </label>
+                )}
+                <button type="button" className="rounded px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"
+                  disabled={!imageSelection.preview.strokes.length || imageSelection.busy} onClick={() => void imageSelection.refine()} title="Undo brush stroke (Ctrl+Z)">Undo brush</button>
+                <button type="button" className="rounded px-2 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  onClick={() => setSelectionBarBelow(value => !value)} title={selectionBarBelow ? 'Move controls to top' : 'Move controls to bottom'}>{selectionBarBelow ? '↑' : '↓'}</button>
+              </div>
+            )}
             {imageSelection.status && (
               <div className="pointer-events-auto flex flex-wrap justify-center gap-2" onPointerDown={(event) => event.stopPropagation()}>
                 {imageSelection.preview && (
@@ -1957,6 +1988,10 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
               >
                 <path d={imageSelection.preview.outline.path} stroke="#181818" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
                 <path d={imageSelection.preview.outline.path} stroke="white" strokeWidth="1.5" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" className="subject-selection-dashes" />
+                {imageSelection.mode !== 'box' && !isPanningActive && (
+                  <SelectionBrush outline={imageSelection.preview.outline} mode={imageSelection.mode}
+                    size={imageSelection.size} disabled={imageSelection.busy} onStroke={imageSelection.refine} />
+                )}
               </g>
             </svg>
           )}

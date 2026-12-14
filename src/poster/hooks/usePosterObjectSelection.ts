@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createObjectSelection, type ObjectSelectionAction } from '../services/objectSelection';
+import { createObjectSelection, type ObjectSelectionAction, type SelectionStroke } from '../services/objectSelection';
 import { usePosterStore } from '../store/posterStore';
 import type { PosterImageElement } from '../types';
 import type { ObjectSelectionBox } from '../workers/objectSelectionMath';
 import type { ObjectSelectionOutline } from '../workers/objectSelectionOutline';
 
 type Target = Pick<PosterImageElement, 'id' | 'src'>;
-type Preview = { target: Target; outline: ObjectSelectionOutline };
+type Preview = { target: Target; outline: ObjectSelectionOutline; strokes: SelectionStroke[] };
 
 function isCurrentTarget(target: Target) {
   const store = usePosterStore.getState();
@@ -24,6 +24,8 @@ export function usePosterObjectSelection(active: boolean) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<'box' | SelectionStroke['mode']>('box');
+  const [size, setSize] = useState(24);
 
   const release = useCallback(() => {
     revision.current++;
@@ -36,6 +38,7 @@ export function usePosterObjectSelection(active: boolean) {
     if (running.current) release();
     setBusy(false);
     setPreview(null);
+    setMode('box');
     setStatus(null);
   }, [release]);
 
@@ -60,8 +63,8 @@ export function usePosterObjectSelection(active: boolean) {
         setStatus('The image changed. Draw another box to select an object.');
         return;
       }
-      setPreview({ target, outline });
-      setStatus('Subject selected. Keep subject makes the background transparent.');
+      setPreview({ target, outline, strokes: [] });
+      setStatus('Check the outline. Keep subject removes the background.');
     } catch (error) {
       if (request === revision.current) setStatus(error instanceof Error ? error.message : 'Object selection failed.');
     } finally {
@@ -71,6 +74,27 @@ export function usePosterObjectSelection(active: boolean) {
       }
     }
   }, []);
+
+  async function refine(stroke?: SelectionStroke) {
+    if (!preview || !worker.current || running.current || !isCurrentTarget(preview.target)) return;
+    const strokes = stroke ? [...preview.strokes, stroke] : preview.strokes.slice(0, -1);
+    const request = ++revision.current;
+    running.current = true;
+    setBusy(true);
+    try {
+      const outline = await worker.current.refine(strokes);
+      if (request !== revision.current) return;
+      setPreview({ ...preview, outline, strokes });
+      setStatus('Check the outline. Keep subject removes the background.');
+    } catch (error) {
+      if (request === revision.current) setStatus(error instanceof Error ? error.message : 'Could not refine the selection.');
+    } finally {
+      if (request === revision.current) {
+        running.current = false;
+        setBusy(false);
+      }
+    }
+  }
 
   async function apply(action: ObjectSelectionAction) {
     if (!preview || !worker.current || running.current) return;
@@ -104,5 +128,8 @@ export function usePosterObjectSelection(active: boolean) {
     }
   }
 
-  return { preview: active && preview && isCurrentTarget(preview.target) ? preview : null, status: active ? status : null, busy, select, apply, clear };
+  return {
+    preview: active && preview && isCurrentTarget(preview.target) ? preview : null,
+    status: active ? status : null, busy, select, apply, clear, refine, mode, setMode, size, setSize,
+  };
 }

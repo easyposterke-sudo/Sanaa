@@ -2,9 +2,11 @@ import * as ort from 'onnxruntime-web/wasm';
 import wasmModuleUrl from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import wasmBinaryUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import { fetchWithTimeout } from '../../lib/api';
-import type { ObjectSelectionAction, ObjectSelectionRequest, ObjectSelectionResponse } from '../services/objectSelection';
+import type { ObjectSelectionAction, ObjectSelectionRequest, ObjectSelectionResponse, SelectionStroke } from '../services/objectSelection';
 import { boxForSam, projectSamMask, SAM_INPUT_SIZE, samImageTensor, sizeForSam } from './objectSelectionMath';
 import { traceSelectionOutline } from './objectSelectionOutline';
+import { refineObjectMask } from './objectSelectionRefinement';
+import { localModelInputSize, normalizeModelMask, rgbaToModelTensor } from './localBackgroundRemovalMath';
 
 const scope = self as unknown as Worker;
 const MAX_IMAGE_PIXELS = 30_000_000;
@@ -20,12 +22,16 @@ ort.env.wasm.wasmPaths = {
 
 let encoder: ort.InferenceSession | undefined;
 let decoder: ort.InferenceSession | undefined;
+let saliencyModel: ort.InferenceSession | undefined;
 let image: {
   source: string;
   bitmap: ImageBitmap;
+  pixels?: ImageData;
+  salient?: Uint8ClampedArray | null;
   embedding?: ort.InferenceSession.ReturnType;
 } | undefined;
 let selection: OffscreenCanvas | undefined;
+let initialSelection: OffscreenCanvas | undefined;
 
 function send(response: ObjectSelectionResponse) {
   scope.postMessage(response);
@@ -40,10 +46,35 @@ function canvas2D(width: number, height: number) {
 }
 
 function loadModel(file: string) {
-  return ort.InferenceSession.create(new URL(MODEL_FOLDER + file, self.location.origin).href, {
+  return ort.InferenceSession.create(new URL(file, self.location.origin + MODEL_FOLDER).href, {
     executionProviders: ['wasm'],
     graphOptimizationLevel: 'all',
   });
+}
+
+async function salientMask(bitmap: ImageBitmap, width: number, height: number) {
+  saliencyModel ??= await loadModel('/models/background-removal/u2netp.onnx');
+  const model = saliencyModel;
+  const { width: w, height: h } = localModelInputSize(bitmap.width, bitmap.height);
+  const { context, canvas } = canvas2D(w, h);
+  context.drawImage(bitmap, 0, 0, w, h);
+  const pixels = context.getImageData(0, 0, w, h);
+  const input = new ort.Tensor('float32', rgbaToModelTensor(pixels.data, w, h), [1, 3, h, w]);
+  try {
+    const outputs = await model.run({ [model.inputNames[0]]: input });
+    try {
+      const alpha = normalizeModelMask(outputs[model.outputNames[0]].data as Float32Array);
+      for (let i = 0; i < alpha.length; i++) pixels.data[i * 4 + 3] = alpha[i];
+      context.putImageData(pixels, 0, 0);
+      const scaled = canvas2D(width, height).context;
+      scaled.drawImage(canvas, 0, 0, width, height);
+      return scaled.getImageData(0, 0, width, height).data;
+    } finally {
+      for (const tensor of Object.values(outputs)) tensor.dispose();
+    }
+  } finally {
+    input.dispose();
+  }
 }
 
 async function prepareImage(source: string) {
@@ -73,6 +104,7 @@ async function prepareImage(source: string) {
 
 async function selectObject({ source, box }: Extract<ObjectSelectionRequest, { type: 'select' }>) {
   selection = undefined;
+  initialSelection = undefined;
   const prepared = await prepareImage(source);
   const { bitmap } = prepared;
   const { width, height } = sizeForSam(bitmap.width, bitmap.height);
@@ -81,10 +113,11 @@ async function selectObject({ source, box }: Extract<ObjectSelectionRequest, { t
   decoder ??= await loadModel('prompt_encoder_mask_decoder_quantized.onnx');
   send({ type: 'progress', message: 'Finding the object…' });
 
-  if (!prepared.embedding) {
+  if (!prepared.embedding || !prepared.pixels) {
     const { context } = canvas2D(width, height);
     context.drawImage(bitmap, 0, 0, width, height);
     const pixels = context.getImageData(0, 0, width, height);
+    prepared.pixels = pixels;
     const input = new ort.Tensor('float32', samImageTensor(pixels.data, width, height), [1, 3, SAM_INPUT_SIZE, SAM_INPUT_SIZE]);
     try {
       prepared.embedding = await encoder.run({ pixel_values: input });
@@ -105,11 +138,17 @@ async function selectObject({ source, box }: Extract<ObjectSelectionRequest, { t
       for (const index of candidates) {
         const alpha = projectSamMask(masks.subarray(index * maskArea, (index + 1) * maskArea), maskSize, width, height);
         if (!alpha) continue;
+        send({ type: 'progress', message: 'Refining edges…' });
+        // The optional second opinion is image-wide and reusable across box redraws.
+        if (prepared.salient === undefined) {
+          prepared.salient = await salientMask(bitmap, width, height).catch(() => null);
+        }
+        refineObjectMask(alpha, prepared.pixels.data, width, height, prepared.salient ?? undefined);
         const outline = traceSelectionOutline(alpha, width, height);
         if (!outline.path) continue;
         const { canvas, context } = canvas2D(width, height);
         context.putImageData(new ImageData(alpha, width, height), 0, 0);
-        selection = canvas;
+        initialSelection = selection = canvas;
         return outline;
       }
       throw new Error('No clear object was found. Draw a box that closely surrounds the object and try again.');
@@ -119,6 +158,33 @@ async function selectObject({ source, box }: Extract<ObjectSelectionRequest, { t
   } finally {
     prompt.dispose();
   }
+}
+
+function refineSelection(strokes: SelectionStroke[]) {
+  if (!initialSelection) throw new Error('Draw a box to select an object first.');
+  const { width, height } = initialSelection;
+  const { canvas, context } = canvas2D(width, height);
+  context.drawImage(initialSelection, 0, 0);
+  context.lineCap = context.lineJoin = 'round';
+  for (const { mode, size, points } of strokes) {
+    context.globalCompositeOperation = mode === 'add' ? 'source-over' : 'destination-out';
+    context.lineWidth = size;
+    context.beginPath();
+    const start = points[0];
+    if (points.every(p => p.x === start.x && p.y === start.y)) {
+      // Canvas can discard a zero-length line even with a round cap.
+      context.arc(start.x, start.y, size / 2, 0, Math.PI * 2);
+      context.fill();
+    } else {
+      context.moveTo(start.x, start.y);
+      for (const p of points) context.lineTo(p.x, p.y);
+      context.stroke();
+    }
+  }
+  const outline = traceSelectionOutline(context.getImageData(0, 0, width, height).data, width, height);
+  if (!outline.path) throw new Error('That stroke would erase the entire selection.');
+  selection = canvas;
+  return outline;
 }
 
 async function applySelection(action: ObjectSelectionAction) {
@@ -136,6 +202,8 @@ scope.addEventListener('message', async (event: MessageEvent<ObjectSelectionRequ
     const request = event.data;
     if (request.type === 'select') {
       send({ type: 'outline', outline: await selectObject(request) });
+    } else if (request.type === 'refine') {
+      send({ type: 'outline', outline: refineSelection(request.strokes) });
     } else {
       send({ type: 'image', image: await applySelection(request.action) });
     }

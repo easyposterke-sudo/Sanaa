@@ -2,9 +2,15 @@ import type { ObjectSelectionBox } from '../workers/objectSelectionMath';
 import type { ObjectSelectionOutline } from '../workers/objectSelectionOutline';
 
 export type ObjectSelectionAction = 'keep-subject' | 'delete-subject';
+export type SelectionStroke = {
+  mode: 'add' | 'subtract';
+  size: number;
+  points: { x: number; y: number }[];
+};
 
 export type ObjectSelectionRequest =
   | { type: 'select'; source: string; box: ObjectSelectionBox }
+  | { type: 'refine'; strokes: SelectionStroke[] }
   | { type: 'apply'; action: ObjectSelectionAction };
 
 type ObjectSelectionResult =
@@ -79,6 +85,11 @@ export function createObjectSelection() {
     select: async (source: string, box: ObjectSelectionBox, onProgress: (message: string) => void) => {
       const result = await request({ type: 'select', source, box }, onProgress);
       if (result.type !== 'outline') throw new Error('The selection outline could not be read.');
+      return result.outline;
+    },
+    refine: async (strokes: SelectionStroke[]) => {
+      const result = await request({ type: 'refine', strokes });
+      if (result.type !== 'outline') throw new Error('The edited outline could not be read.');
       return result.outline;
     },
     apply: async (action: ObjectSelectionAction) => {
