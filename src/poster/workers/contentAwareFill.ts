@@ -90,7 +90,13 @@ function seedTexture({ w, h, pixels, hole }: Level, valid: Uint8Array, field: In
       for (const donor of donors) {
         const dx = x - donor % w;
         const dy = y - Math.floor(donor / w);
-        let error = (dx * dx + dy * dy * 0.25 + useCount[donor] * 400) * Math.max(1, overlap.length);
+        // Penalize overlap with whole previously copied blocks. A one-pixel
+        // shift of the center must not let a distinctive motif win repeatedly.
+        let reuse = 0;
+        for (let v = -5; v <= 5; v += 5) {
+          for (let u = -5; u <= 5; u += 5) reuse += useCount[donor + v * w + u];
+        }
+        let error = (dx * dx + dy * dy * 0.25 + reuse * 480) * Math.max(1, overlap.length);
         for (const d of overlap) {
           const a = 4 * (i + d), b = 4 * (donor + d);
           error += (pixels[a] - pixels[b]) ** 2 + (pixels[a + 1] - pixels[b + 1]) ** 2
@@ -223,10 +229,8 @@ function synthesize(level: Level) {
   return field;
 }
 
-/** Return a transparent repair overlay. Expand past the cutout fringe before
- * sampling so hair and anti-aliased edges don't get copied into the gap. */
-export function contentAwareFill(source: Uint8ClampedArray, mask: Uint8ClampedArray, w: number, h: number) {
-  const pixels = new Uint8ClampedArray(source);
+/** Expand past hair and anti-aliased pixels, feathering only the outer margin. */
+export function repairArea(source: Uint8ClampedArray, mask: Uint8ClampedArray, w: number, h: number) {
   const distance = new Uint16Array(w * h).fill(65535);
   for (let i = 0; i < distance.length; i++) {
     if (mask[4 * i + 3] > 0) distance[i] = 0;
@@ -238,13 +242,26 @@ export function contentAwareFill(source: Uint8ClampedArray, mask: Uint8ClampedAr
     if (i + w < distance.length) distance[i] = Math.min(distance[i], distance[i + w] + 1);
   }
   const margin = Math.max(2, Math.round(Math.max(w, h) * 0.016));
-  const hole = Uint8Array.from(distance, d => Number(d <= margin));
+  const hole = new Uint8Array(w * h);
+  const alpha = new Uint8ClampedArray(w * h);
+  let samples = 0;
+  for (let i = 0; i < distance.length; i++) {
+    hole[i] = Number(distance[i] <= margin);
+    const opacity = source[4 * i + 3];
+    if (!hole[i] && opacity >= 245) samples++;
+    const blend = Math.min(1, Math.max(0, (margin + 1 - distance[i]) / (margin * 0.5)));
+    alpha[i] = opacity * blend;
+  }
+  if (!samples) throw new Error('Too little visible background to sample. Turn off Auto-fill background or refine the selection.');
+  return { hole, alpha };
+}
+
+export function contentAwareFill(source: Uint8ClampedArray, mask: Uint8ClampedArray, w: number, h: number) {
+  const pixels = new Uint8ClampedArray(source);
+  const { hole, alpha } = repairArea(source, mask, w, h);
   if (!synthesize({ w, h, pixels, hole })) {
     throw new Error('Too little visible background to sample. Turn off Auto-fill background or refine the selection.');
   }
-  for (let i = 0; i < distance.length; i++) {
-    const blend = Math.min(1, Math.max(0, (margin + 1 - distance[i]) / (margin * 0.5)));
-    pixels[4 * i + 3] = source[4 * i + 3] * blend;
-  }
+  for (let i = 0; i < alpha.length; i++) pixels[4 * i + 3] = alpha[i];
   return pixels;
 }

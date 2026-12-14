@@ -102,8 +102,8 @@ export function createObjectSelection() {
       if (result.type !== 'outline') throw new Error('The edited outline could not be read.');
       return result.outline;
     },
-    apply: async (action: ObjectSelectionAction, trim: boolean) => {
-      const result = await request({ type: 'apply', action, trim });
+    apply: async (action: ObjectSelectionAction, trim: boolean, onProgress?: (message: string) => void) => {
+      const result = await request({ type: 'apply', action, trim }, onProgress);
       if (result.type !== 'image') throw new Error('The edited image could not be read.');
       const src = await imageUrl(result.image);
       const background = result.background && await imageUrl(result.background);

@@ -114,7 +114,9 @@ export function usePosterObjectSelection(active: boolean) {
       // Frame-relative effects need the original canvas dimensions on both layers.
       const trim = image?.type === 'image' && (image.mask ?? 'none') === 'none'
         && (image.edge ?? 'none') === 'none' && !image.textureOverlay;
-      const result = await worker.current.apply(action, trim);
+      const result = await worker.current.apply(action, trim, message => {
+        if (request === revision.current) setStatus(message);
+      });
       if (request !== revision.current) return;
       if (!isCurrentTarget(target)) throw new Error('The image changed. Draw another box to select an object.');
       const store = usePosterStore.getState();

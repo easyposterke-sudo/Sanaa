@@ -7,6 +7,7 @@ import { boxForSam, projectSamMask, SAM_INPUT_SIZE, samImageTensor, sizeForSam }
 import { traceSelectionOutline } from './objectSelectionOutline';
 import { refineObjectMask } from './objectSelectionRefinement';
 import { contentAwareFill } from './contentAwareFill';
+import { inpaintBackground } from './localInpainting';
 import { localModelInputSize, normalizeModelMask, rgbaToModelTensor } from './localBackgroundRemovalMath';
 
 const scope = self as unknown as Worker;
@@ -222,7 +223,7 @@ async function applySelection(action: ObjectSelectionAction, trim: boolean) {
 
   output.context.drawImage(bitmap, 0, 0);
   if (fill) {
-    // Bound the patch search independently of the full-resolution cutout.
+    // Bound the model input independently of the full-resolution cutout.
     // Only the synthesized overlay is scaled back onto the original photo.
     const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
     const w = Math.max(1, Math.round(bitmap.width * scale));
@@ -233,7 +234,13 @@ async function applySelection(action: ObjectSelectionAction, trim: boolean) {
     repair.context.globalCompositeOperation = 'copy';
     repair.context.drawImage(bitmap, 0, 0, w, h);
     const source = repair.context.getImageData(0, 0, w, h);
-    const overlay = contentAwareFill(source.data, area.data, w, h);
+    let overlay: Uint8ClampedArray<ArrayBuffer>;
+    try {
+      overlay = await inpaintBackground(source, area, message => send({ type: 'progress', message }));
+    } catch {
+      send({ type: 'progress', message: 'Using nearby textures because the repair model is unavailable…' });
+      overlay = contentAwareFill(source.data, area.data, w, h);
+    }
     repair.context.putImageData(new ImageData(overlay, w, h), 0, 0);
     output.context.drawImage(repair.canvas, 0, 0, bitmap.width, bitmap.height);
   } else {
