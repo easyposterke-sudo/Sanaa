@@ -107,6 +107,7 @@ export type PosterTool =
   | 'object-selection'
   | 'magic-brush'
   | 'blur-brush'
+  | 'correction'
   | 'hand';
 export type ObjectSelectionMode = 'rectangle' | 'lasso' | 'magnetic' | 'ai';
 export type PathToolMode = 'pen' | 'pen-straight' | 'pen-curve' | 'direct' | 'convert';
@@ -134,6 +135,12 @@ interface PosterStore {
   setPathEditTargetId: (id: string | null) => void;
   activeTool: PosterTool;
   setActiveTool: (tool: PosterTool) => void;
+  correctionMode: 'brush' | 'gap';
+  setCorrectionMode: (mode: 'brush' | 'gap') => void;
+  correctionSize: number;
+  setCorrectionSize: (size: number) => void;
+  correctionMargin: number;
+  setCorrectionMargin: (margin: number) => void;
   blurBrushSize: number;
   setBlurBrushSize: (size: number) => void;
   blurBrushStrength: number;
@@ -236,6 +243,12 @@ export const usePosterStore = create<PosterStore>((set, get) => ({
   setImageCropTargetId: (id) => set({ imageCropTargetId: id }),
   selectedIds: [],
   activeTool: 'select',
+  correctionMode: 'brush',
+  setCorrectionMode: (correctionMode) => set({ correctionMode }),
+  correctionSize: 18,
+  setCorrectionSize: (correctionSize) => set({ correctionSize }),
+  correctionMargin: 3,
+  setCorrectionMargin: (correctionMargin) => set({ correctionMargin }),
   blurBrushSize: 80,
   setBlurBrushSize: (size) =>
     set({ blurBrushSize: Math.max(10, Math.min(300, size)) }),

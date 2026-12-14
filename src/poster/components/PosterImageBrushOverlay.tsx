@@ -1,4 +1,6 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { correctImage } from '../services/correction';
 import { Canvas, FabricImage } from 'fabric';
 import { usePosterStore } from '../store/posterStore';
 import type { PosterImageElement } from '../types';
@@ -11,7 +13,8 @@ import {
   type FabricTransform,
 } from '../localizedBlurBrush';
 
-type PosterBlurBrushOverlayProps = {
+type PosterImageBrushOverlayProps = {
+  onCorrectionBusy: (busy: boolean) => void;
   canvasRef: RefObject<Canvas | null>;
   canvasWidth: number;
   canvasHeight: number;
@@ -35,17 +38,24 @@ function strokePath(points: BlurBrushPoint[]): string {
     .join(' ');
 }
 
-export function PosterBlurBrushOverlay({
+export function PosterImageBrushOverlay({
+  onCorrectionBusy,
   canvasRef,
   canvasWidth,
   canvasHeight,
   scale,
   readOnly,
-}: PosterBlurBrushOverlayProps) {
+}: PosterImageBrushOverlayProps) {
   const activeTool = usePosterStore((state) => state.activeTool);
   const selectedIds = usePosterStore((state) => state.selectedIds);
   const elements = usePosterStore((state) => state.elements);
-  const brushSize = usePosterStore((state) => state.blurBrushSize);
+  const correcting = activeTool === 'correction';
+  const mode = usePosterStore(state => state.correctionMode);
+  const gap = correcting && mode === 'gap';
+  const margin = usePosterStore(state => state.correctionMargin);
+  const brushSize = usePosterStore(state => correcting ? state.correctionSize : state.blurBrushSize);
+  const panning = usePosterStore(state => state.isSpacePanning);
+  const cropping = usePosterStore(state => !!state.imageCropTargetId);
   const brushStrength = usePosterStore((state) => state.blurBrushStrength);
   const [cursor, setCursor] = useState<BlurBrushPoint | null>(null);
   const [previewPoints, setPreviewPoints] = useState<BlurBrushPoint[]>([]);
@@ -58,10 +68,25 @@ export function PosterBlurBrushOverlay({
       ? elements.find((element) => element.id === selectedIds[0])
       : null;
   const target =
-    selectedElement?.type === 'image'
+    selectedElement?.type === 'image' && !selectedElement.locked
       ? (selectedElement as PosterImageElement)
       : null;
-  const enabled = activeTool === 'blur-brush' && !readOnly;
+  const enabled = (activeTool === 'blur-brush' || correcting) && !readOnly && !cropping;
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => {
+    onCorrectionBusy(correcting && busy);
+  }, [onCorrectionBusy, correcting, busy]);
+  useEffect(() => {
+    activeStrokeRef.current = null;
+    setPreviewPoints([]);
+    setCursor(null);
+    setBusy(false);
+    setError(null);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [activeTool, enabled, target?.id, target?.src, mode]);
 
   const scenePointFromEvent = (
     event: ReactPointerEvent<HTMLDivElement>
@@ -85,7 +110,7 @@ export function PosterBlurBrushOverlay({
   };
 
   const startStroke = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!enabled || !target || busy || event.button !== 0) return;
+    if (!enabled || !target || busy || event.button !== 0 || activeStrokeRef.current || panning) return;
     const scenePoint = scenePointFromEvent(event);
     const image = resolveFabricImage(target.id);
     if (!scenePoint || !image) return;
@@ -105,8 +130,8 @@ export function PosterBlurBrushOverlay({
         imagePoint,
         width,
         height,
-        radii.radiusX,
-        radii.radiusY
+        gap ? 0 : radii.radiusX,
+        gap ? 0 : radii.radiusY
       )
     ) {
       return;
@@ -119,7 +144,7 @@ export function PosterBlurBrushOverlay({
     activeStrokeRef.current = {
       targetId: target.id,
       source: target.src,
-      points: [imagePoint],
+      points: [{ x: imagePoint.x + image.cropX, y: imagePoint.y + image.cropY }],
       scenePoints: [scenePoint],
       radiusX: radii.radiusX,
       radiusY: radii.radiusY,
@@ -133,7 +158,7 @@ export function PosterBlurBrushOverlay({
     const scenePoint = scenePointFromEvent(event);
     if (scenePoint) setCursor(scenePoint);
     const stroke = activeStrokeRef.current;
-    if (!stroke || !scenePoint || stroke.pointerId !== event.pointerId) return;
+    if (!stroke || !scenePoint || stroke.pointerId !== event.pointerId || gap) return;
     const image = resolveFabricImage(stroke.targetId);
     if (!image) return;
     const imagePoint = scenePointToImagePixel(
@@ -148,41 +173,58 @@ export function PosterBlurBrushOverlay({
     if (Math.hypot(scenePoint.x - previousScene.x, scenePoint.y - previousScene.y) < 1.5) {
       return;
     }
-    stroke.points.push(imagePoint);
+    stroke.points.push({ x: imagePoint.x + image.cropX, y: imagePoint.y + image.cropY });
     stroke.scenePoints.push(scenePoint);
     setPreviewPoints([...stroke.scenePoints]);
   };
 
   const applyStroke = async (stroke: ActiveStroke) => {
+    const controller = new AbortController();
+    pending.current = controller;
     setBusy(true);
     try {
-      const dataUrl = await bakeLocalizedBlurStroke(stroke.source, {
+      const path = {
         points: stroke.points,
         radiusX: stroke.radiusX,
         radiusY: stroke.radiusY,
-        strength: brushStrength,
-      });
+      };
+      const dataUrl = correcting
+        ? await correctImage({
+          source: stroke.source, stroke: path, mode,
+          margin: Math.min(96, Math.round(margin * 2 * Math.min(stroke.radiusX, stroke.radiusY) / brushSize)),
+        }, controller.signal)
+        : await bakeLocalizedBlurStroke(stroke.source, { ...path, strength: brushStrength });
+      if (controller.signal.aborted) return;
       const store = usePosterStore.getState();
       const current = store.elements.find(
         (element) => element.id === stroke.targetId
       );
-      if (current?.type !== 'image' || current.src !== stroke.source) return;
-      store.updateElement(stroke.targetId, { src: dataUrl });
+      if (current?.type !== 'image' || current.locked || current.src !== stroke.source ||
+        store.activeTool !== activeTool || store.selectedIds.length !== 1 || store.selectedIds[0] !== current.id) return;
+      store.pushHistory();
+      store.updateElement(stroke.targetId, correcting
+        ? { src: dataUrl, originalSrc: undefined, userPosterImageId: undefined }
+        : { src: dataUrl });
       store.pushHistory();
     } catch (caught) {
+      if (controller.signal.aborted) return;
       setError(
         caught instanceof Error
           ? caught.message
-          : 'The localized blur could not be applied.'
+          : 'The brush stroke could not be applied.'
       );
     } finally {
-      setBusy(false);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   };
 
   const finishStroke = (event: ReactPointerEvent<HTMLDivElement>) => {
     const stroke = activeStrokeRef.current;
     if (!stroke || stroke.pointerId !== event.pointerId) return;
+    continueStroke(event);
     activeStrokeRef.current = null;
     setPreviewPoints([]);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -201,9 +243,9 @@ export function PosterBlurBrushOverlay({
   if (!enabled) return null;
 
   const status = !target
-    ? 'Select one image to use the blur brush.'
+    ? correcting ? null : 'Select an unlocked image to use the blur brush.'
     : busy
-      ? 'Applying localized blur…'
+      ? correcting ? 'Correcting image…' : 'Applying localized blur…'
       : error;
 
   return (
@@ -212,14 +254,15 @@ export function PosterBlurBrushOverlay({
       style={{
         width: canvasWidth,
         height: canvasHeight,
-        cursor: target && !busy ? 'none' : 'default',
-        pointerEvents: target && !busy ? 'auto' : 'none',
+        cursor: busy ? 'wait' : gap ? 'crosshair' : target ? 'none' : 'default',
+        pointerEvents: target && !panning ? 'auto' : 'none',
         touchAction: 'none',
       }}
       onPointerDown={startStroke}
       onPointerMove={continueStroke}
       onPointerUp={finishStroke}
       onPointerCancel={cancelStroke}
+      onLostPointerCapture={cancelStroke}
       onPointerLeave={() => {
         if (!activeStrokeRef.current) setCursor(null);
       }}
@@ -229,7 +272,7 @@ export function PosterBlurBrushOverlay({
         width={canvasWidth}
         height={canvasHeight}
       >
-        {previewPoints.length > 0 && (
+        {!gap && previewPoints.length > 0 && (
           <>
             <path
               d={strokePath(previewPoints)}
@@ -249,7 +292,7 @@ export function PosterBlurBrushOverlay({
             )}
           </>
         )}
-        {cursor && target && !busy && (
+        {!gap && cursor && target && !busy && (
           <circle
             cx={cursor.x}
             cy={cursor.y}
@@ -261,7 +304,12 @@ export function PosterBlurBrushOverlay({
           />
         )}
       </svg>
-      {status && (
+      {correcting && status && createPortal(
+        <div role="status" className={`pointer-events-none fixed bottom-24 left-1/2 z-[100] max-w-sm -translate-x-1/2 rounded-lg px-3 py-2 text-sm text-white shadow ${error ? 'bg-red-700' : 'bg-zinc-900'}`}>
+          {status}
+        </div>, document.body
+      )}
+      {!correcting && status && (
         <div
           className={`pointer-events-none absolute left-1/2 top-3 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium text-white shadow-lg ${
             error ? 'bg-red-600' : 'bg-zinc-900/85'

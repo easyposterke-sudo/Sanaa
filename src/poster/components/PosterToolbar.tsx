@@ -64,6 +64,19 @@ const TOOLS: ToolButton[] = [
     ),
   },
   {
+    id: 'correction',
+    label: 'Correction',
+    shortcut: 'J',
+    icon: (
+      <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+        <g transform="rotate(-45 12 12)">
+          <rect x="1" y="7" width="22" height="10" rx="4" />
+          <path d="M8 7v10M16 7v10M11 11h.1M13 13h.1" />
+        </g>
+      </svg>
+    ),
+  },
+  {
     id: 'blur-brush',
     label: 'Localized Blur Brush',
     shortcut: 'B',
@@ -142,7 +155,8 @@ export const PosterToolbar = memo(function PosterToolbar() {
   return (
     <div className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+3.75rem)] left-1/2 -translate-x-1/2 z-40 flex flex-row lg:absolute lg:right-4 lg:top-1/2 lg:-translate-y-1/2 lg:bottom-auto lg:left-auto lg:translate-x-0 lg:flex-col gap-1 p-1 bg-white/90 dark:bg-zinc-900/90 border border-zinc-200 dark:border-zinc-800 rounded-lg shadow-xl backdrop-blur-md">
       {TOOLS.map((tool) => {
-        const disabled = tool.id === 'blur-brush' && !hasSelectedImage;
+        const disabled = (tool.id === 'blur-brush' && !hasSelectedImage) ||
+          (tool.id === 'correction' && (!hasSelectedImage || elements.some(el => el.id === selectedIds[0] && el.locked)));
         return (
           <div key={tool.id} className="relative">
             <button
@@ -156,7 +170,7 @@ export const PosterToolbar = memo(function PosterToolbar() {
               } ${disabled ? 'cursor-not-allowed opacity-35' : ''}`}
               title={
                 disabled
-                  ? 'Select one image before using the blur brush'
+                  ? tool.id === 'correction' ? 'Select one unlocked image to use Correction' : 'Select one image before using the blur brush'
                   : `${tool.label} (${tool.shortcut})`
               }
             >

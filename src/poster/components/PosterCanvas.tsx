@@ -64,7 +64,8 @@ import {
 import { usePosterZoom, SBUF } from '../hooks/usePosterZoom';
 import { loadFontsForPosterElements } from '../loadPosterFonts';
 import { PosterImageCropOverlay } from './PosterImageCropOverlay';
-import { PosterBlurBrushOverlay } from './PosterBlurBrushOverlay';
+import { PosterImageBrushOverlay } from './PosterImageBrushOverlay';
+import { CorrectionControls } from './CorrectionControls';
 import { applyImageFlip, getMaskedImageScale } from '../posterImageFabricLayout';
 import {
   enterFabricReflectSuppress,
@@ -206,6 +207,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
   const imageSelectionActive = activeTool === 'object-selection' && objectSelectionMode === 'ai' && !readOnly && !imageCropTargetId;
   const imageSelection = usePosterObjectSelection(imageSelectionActive);
   const [selectionBarBelow, setSelectionBarBelow] = useState(true);
+  const [correctionBusy, setCorrectionBusy] = useState(false);
   const [fillBehindSubject, setFillBehindSubject] = useState(true);
   const { clear: clearImageSelection, select: selectImageObject } = imageSelection;
 
@@ -562,7 +564,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
     const elementById = new Map(els.map((element) => [element.id, element]));
     const isDirect = activeTool === 'direct';
     const isObjSel = activeTool === 'object-selection';
-    const isBlurBrush = activeTool === 'blur-brush';
+    const isImageBrush = activeTool === 'blur-brush' || activeTool === 'correction';
 
     const isHand = activeTool === 'hand' || isSpacePanning;
     canvas.defaultCursor = isObjSel ? 'crosshair' : 'default';
@@ -572,11 +574,11 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
       const el = id ? elementById.get(id) : null;
       const locked = !!el?.locked;
       const lockAll = locked || readOnly || (id != null && id === pathEditTargetId);
-      const showTransformControls = !isDirect && !isBlurBrush && !imageSelectionActive && !lockAll;
+      const showTransformControls = !isDirect && !isImageBrush && !imageSelectionActive && !lockAll;
 
       const updates: Record<string, unknown> = {
-        selectable: !readOnly && !isHand && !isBlurBrush,
-        evented: !isObjSel && !isHand && !isBlurBrush,
+        selectable: !readOnly && !isHand && !isImageBrush,
+        evented: !isObjSel && !isHand && !isImageBrush,
         lockMovementX: lockAll,
         lockMovementY: lockAll,
         lockScalingX: lockAll,
@@ -1574,6 +1576,12 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
                   }
                   updateElement(live.id, updates as Partial<PosterElement>);
                 });
+                // A brush edit replaces the Fabric image asynchronously, after
+                // the tool effect has already hidden the previous controls.
+                const tool = usePosterStore.getState().activeTool;
+                if (tool === 'correction' || tool === 'blur-brush') {
+                  obj.set({ selectable: false, evented: false, hasControls: false, hasBorders: false });
+                }
                 canvasRef.current.add(obj);
                 sizePosterTransformControls(obj, posterDisplayScale(canvasRef.current));
                 obj.setCoords();
@@ -1889,6 +1897,7 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
         window.addEventListener('pointerup', onPointerUp);
       }}
     >
+      {activeTool === 'correction' && !readOnly && !imageCropTargetId && <CorrectionControls busy={correctionBusy} />}
       {imageSelectionActive && !showSelectionPopup && (
         <div className="pointer-events-none sticky left-0 z-[60] flex h-0 w-full justify-center px-2" style={{ top: selectionBarBelow ? viewportHeight - 24 : 8 }}>
           <div className={`flex h-fit max-w-full flex-col items-center gap-1 rounded-lg border border-zinc-200 bg-white/95 px-3 py-2 text-xs text-zinc-700 shadow-lg dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200 ${selectionBarBelow ? '-translate-y-full' : ''}`}>
@@ -1978,7 +1987,8 @@ export function PosterCanvas({ readOnly = false, viewportWidth, viewportHeight }
             className="absolute inset-0"
             style={{ width: canvasWidth, height: canvasHeight }}
           />
-          <PosterBlurBrushOverlay
+          <PosterImageBrushOverlay
+            onCorrectionBusy={setCorrectionBusy}
             canvasRef={canvasRef}
             canvasWidth={canvasWidth}
             canvasHeight={canvasHeight}

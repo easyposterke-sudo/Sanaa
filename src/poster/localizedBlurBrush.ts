@@ -89,9 +89,9 @@ function loadBrushImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function drawEllipticalStroke(
-  context: CanvasRenderingContext2D,
-  stroke: LocalizedBlurStroke
+export function drawEllipticalStroke(
+  context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  stroke: Omit<LocalizedBlurStroke, 'strength'>
 ): void {
   const first = stroke.points[0];
   if (!first) return;

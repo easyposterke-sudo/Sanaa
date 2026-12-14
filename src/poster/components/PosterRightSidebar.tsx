@@ -1279,6 +1279,15 @@ function PosterImageAppearanceControls({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTool('correction')}
+            disabled={readOnly || !!raster.locked || imageCropTargetId != null || removingBackground || replacingImage}
+            title="Heal marks or fill a transparent opening (J)"
+            className="rounded-lg border border-emerald-600 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-300 dark:hover:bg-emerald-900/20"
+          >
+            Correction
+          </button>
+          <button
+            type="button"
             onClick={async () => {
               setRemovingBackground(true);
               setBackgroundRemovalMessage('Preparing background remover…');

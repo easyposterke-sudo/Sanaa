@@ -598,6 +598,20 @@ export function PosterLayout() {
 
       if (inInput) return;
 
+      if (!ctrl && !e.altKey && e.key.toLowerCase() === 'j') {
+        const target = els.find(el => el.id === selectedIds[0]);
+        if (selectedIds.length === 1 && target?.type === 'image' && !target.locked && !usePosterStore.getState().imageCropTargetId) {
+          e.preventDefault();
+          setActiveTool('correction');
+        }
+        return;
+      }
+      if (activeTool === 'correction' && e.key === 'Escape') {
+        e.preventDefault();
+        setActiveTool('select');
+        return;
+      }
+
       if (!ctrl && (e.key === 'p' || e.key === 'P')) {
         e.preventDefault();
         usePosterStore.getState().setPathToolMode(e.shiftKey ? 'pen-curve' : 'pen-straight');
